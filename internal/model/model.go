@@ -1,0 +1,257 @@
+// Package model holds the data mterm saves: hosts, groups, identities and
+// the settings the UI reads.
+package model
+
+import (
+	"net"
+	"strconv"
+	"time"
+)
+
+// AuthMode is how a host authenticates.
+type AuthMode string
+
+// SchemaVersion is the current on-disk schema version.
+const SchemaVersion = 2
+
+const (
+	AuthAgent        AuthMode = "agent"
+	AuthPassword     AuthMode = "password"
+	AuthKey          AuthMode = "key"
+	AuthKeyboardExec AuthMode = "keyboard-interactive"
+)
+
+// Host is one saved SSH destination.
+type Host struct {
+	ID              string    `json:"id"`
+	GroupID         string    `json:"groupId"`
+	Name            string    `json:"name"`
+	Addr            string    `json:"addr"`
+	Port            int       `json:"port"`
+	User            string    `json:"user"`
+	Auth            AuthMode  `json:"auth"`
+	IdentityID      string    `json:"identityId,omitempty"`
+	KeyPath         string    `json:"keyPath,omitempty"`
+	CertPath        string    `json:"certPath,omitempty"`
+	Startup         string    `json:"startup,omitempty"`
+	Tags            []string  `json:"tags,omitempty"`
+	Notes           string    `json:"notes,omitempty"`
+	Environment     string    `json:"environment,omitempty"`
+	Project         string    `json:"project,omitempty"`
+	LastConnectedAt time.Time `json:"lastConnectedAt,omitempty"`
+	Sort            int       `json:"sort"`
+	ProxyJump       string    `json:"proxyJump,omitempty"`
+	AgentForwarding bool      `json:"agentForwarding,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// Address returns host:port with IPv6 literals in brackets.
+func (h Host) Address() string {
+	port := h.Port
+	if port == 0 {
+		port = 22
+	}
+	return net.JoinHostPort(h.Addr, strconv.Itoa(port))
+}
+
+// Label is what the UI shows when a host has no name.
+func (h Host) Label() string {
+	if h.Name != "" {
+		return h.Name
+	}
+	if h.Addr != "" {
+		return h.Addr
+	}
+	return "未命名主机"
+}
+
+// Group is a folder in the session tree.
+type Group struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Sort     int    `json:"sort"`
+	Expanded bool   `json:"expanded"`
+}
+
+// Identity is a saved private key. Secret holds the passphrase when the
+// user asks mterm to remember it; it never reaches the database.
+type Identity struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Path      string    `json:"path"`
+	PublicKey string    `json:"publicKey,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Settings are the parts of the UI state mterm keeps between runs.
+type Settings struct {
+	ThemePreset       string            `json:"themePreset,omitempty"`
+	Dark              bool              `json:"dark"`
+	SideWidth         float32           `json:"sideWidth"`
+	FilePanelWidth    float32           `json:"filePanelWidth,omitempty"`
+	Collapsed         bool              `json:"collapsed"`
+	Nav               int               `json:"nav"`
+	FontFamily        string            `json:"fontFamily"`
+	FontSize          float32           `json:"fontSize"`
+	Scrollback        int               `json:"scrollback"`
+	KeepaliveSecs     int               `json:"keepaliveSecs"`
+	Reconnect         bool              `json:"reconnect"`
+	ConnectSecs       int               `json:"connectSecs"`
+	CursorStyle       string            `json:"cursorStyle"`
+	CursorBlink       bool              `json:"cursorBlink"`
+	PaddingX          int               `json:"paddingX"`
+	PaddingY          int               `json:"paddingY"`
+	CopyOnSelect      bool              `json:"copyOnSelect"`
+	OSC52Write        string            `json:"osc52Write"`
+	OSC52Read         string            `json:"osc52Read"`
+	ConfirmCloseAll   bool              `json:"confirmCloseAll"`
+	ReconnectMax      int               `json:"reconnectMax"`
+	ReconnectBaseSecs int               `json:"reconnectBaseSecs"`
+	KeepaliveFails    int               `json:"keepaliveFails"`
+	AgentForwarding   bool              `json:"agentForwarding"`
+	HistoryEnabled    bool              `json:"historyEnabled"`
+	ReduceMotion      bool              `json:"reduceMotion"`
+	Shortcuts         map[string]string `json:"shortcuts,omitempty"`
+	Transfer          TransferSettings  `json:"transfer"`
+}
+
+// TransferSettings controls SFTP transfer scheduling, durability and
+// compatibility. ConfigVersion distinguishes an intentionally saved zero
+// (for example NoProgressSecs=0, which disables stall detection) from a
+// setting object written by an older mterm version.
+type TransferSettings struct {
+	ConfigVersion      int    `json:"configVersion"`
+	NoProgressSecs     int    `json:"noProgressSecs"`
+	MaxRetries         int    `json:"maxRetries"`
+	RetryBaseSecs      int    `json:"retryBaseSecs"`
+	Resume             bool   `json:"resume"`
+	TempRetentionDays  int    `json:"tempRetentionDays"`
+	PersistenceMode    string `json:"persistenceMode"`
+	AutoConcurrency    bool   `json:"autoConcurrency"`
+	MaxConcurrentFiles int    `json:"maxConcurrentFiles"`
+	MaxRequestsPerFile int    `json:"maxRequestsPerFile"`
+	MaxGlobalRequests  int    `json:"maxGlobalRequests"`
+	MemoryBudgetMiB    int    `json:"memoryBudgetMiB"`
+	ConnectionMode     string `json:"connectionMode"`
+	SFTPPacketKiB      int    `json:"sftpPacketKiB"`
+	LocalBufferKiB     int    `json:"localBufferKiB"`
+	CompatibilityMode  string `json:"compatibilityMode"`
+}
+
+const (
+	TransferPersistencePerformance = "performance"
+	TransferPersistenceStrict      = "strict"
+	TransferConnectionShared       = "shared"
+	TransferConnectionDedicated    = "dedicated"
+	TransferCompatibilityAuto      = "auto"
+	TransferCompatibilityForce     = "force"
+)
+
+// DefaultTransferSettings returns safe, throughput-oriented defaults. It is
+// also used to repair incomplete settings loaded from older versions.
+func DefaultTransferSettings() TransferSettings {
+	return TransferSettings{
+		ConfigVersion:      1,
+		NoProgressSecs:     300,
+		MaxRetries:         3,
+		RetryBaseSecs:      2,
+		Resume:             true,
+		TempRetentionDays:  7,
+		PersistenceMode:    TransferPersistencePerformance,
+		AutoConcurrency:    true,
+		MaxConcurrentFiles: 4,
+		MaxRequestsPerFile: 64,
+		MaxGlobalRequests:  256,
+		MemoryBudgetMiB:    32,
+		ConnectionMode:     TransferConnectionShared,
+		SFTPPacketKiB:      32,
+		LocalBufferKiB:     1024,
+		CompatibilityMode:  TransferCompatibilityAuto,
+	}
+}
+
+const (
+	OSC52Deny  = "deny"
+	OSC52Ask   = "ask"
+	OSC52Allow = "allow"
+)
+
+// DefaultSettings returns the settings a new install starts with.
+func DefaultSettings() Settings {
+	return Settings{
+		ThemePreset:       "new_york",
+		Dark:              false,
+		SideWidth:         240,
+		FilePanelWidth:    360,
+		Nav:               1,
+		FontFamily:        "JetBrains Mono",
+		FontSize:          13,
+		Scrollback:        10 << 20,
+		KeepaliveSecs:     30,
+		Reconnect:         false,
+		ConnectSecs:       15,
+		CursorStyle:       "block",
+		CursorBlink:       true,
+		PaddingX:          6,
+		PaddingY:          4,
+		CopyOnSelect:      false,
+		OSC52Write:        OSC52Deny,
+		OSC52Read:         OSC52Deny,
+		ConfirmCloseAll:   true,
+		ReconnectMax:      5,
+		ReconnectBaseSecs: 1,
+		KeepaliveFails:    3,
+		AgentForwarding:   false,
+		HistoryEnabled:    false,
+		ReduceMotion:      false,
+		Shortcuts:         map[string]string{},
+		Transfer:          DefaultTransferSettings(),
+	}
+}
+
+// SessionRecord is the non-secret state mterm restores for a tab. Active
+// records reconnect only when the previous process exited abnormally.
+type SessionRecord struct {
+	ID          string    `json:"id"`
+	HostID      string    `json:"hostId"`
+	Title       string    `json:"title"`
+	Status      string    `json:"status"`
+	Active      bool      `json:"active,omitempty"`
+	ExitCode    int       `json:"exitCode,omitempty"`
+	OpenedAt    time.Time `json:"openedAt,omitempty"`
+	ClosedAt    time.Time `json:"closedAt,omitempty"`
+	ManualTitle bool      `json:"manualTitle,omitempty"`
+}
+
+// Macro is a saved command shortcut.
+type Macro struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Command   string `json:"command"`
+	Shortcut  string `json:"shortcut,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Dangerous bool   `json:"dangerous,omitempty"`
+}
+
+// HistoryEntry is one optionally recorded command.
+type HistoryEntry struct {
+	ID      string    `json:"id"`
+	HostID  string    `json:"hostId"`
+	Command string    `json:"command"`
+	Source  string    `json:"source"`
+	At      time.Time `json:"at"`
+}
+
+// File is what mterm keeps in its data directory.
+type File struct {
+	Version   int             `json:"version"`
+	Hosts     []Host          `json:"hosts"`
+	Groups    []Group         `json:"groups"`
+	Keys      []Identity      `json:"keys"`
+	Settings  Settings        `json:"settings"`
+	Sessions  []SessionRecord `json:"sessions,omitempty"`
+	ActiveTab int             `json:"activeTab,omitempty"`
+	Macros    []Macro         `json:"macros,omitempty"`
+	History   []HistoryEntry  `json:"history,omitempty"`
+}

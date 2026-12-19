@@ -1,0 +1,7 @@
+{
+  "name": "mterm",
+  "identifier": "dev.mterm.prototype",
+  "version": "0.1.0",
+  "description": "MyGo native SSH workspace for Linux",
+  "icon": "resources/icon.png"
+}
