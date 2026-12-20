@@ -1,0 +1,228 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+
+	"mterm/internal/application"
+	"mterm/internal/domain/model"
+	"mterm/internal/platform/pane"
+)
+
+func (a *app) configureServices(deps application.ServicesDeps) {
+	deps.HostKeyConfirmer = a
+	deps.SecretPrompter = a
+	deps.ConnectionHooks = a.connectionHooks()
+	if deps.Terminal == nil {
+		deps.Terminal = a.terminalPort
+	}
+	if deps.CommandCapture == nil {
+		deps.CommandCapture = a.commandCapture
+	}
+	a.services = application.NewServices(deps)
+}
+
+func (a *app) onMain(fn func()) {
+	if a != nil && a.runOnMain != nil {
+		a.runOnMain(fn)
+		return
+	}
+	mygo.RunOnMain(fn)
+}
+
+func (a *app) connections() *application.ConnectionManager {
+	if a == nil || a.services == nil {
+		return nil
+	}
+	return a.services.Connections
+}
+
+func (a *app) terminal(key string) application.Terminal {
+	if c := a.connections(); c != nil {
+		return c.Terminal(key)
+	}
+	return nil
+}
+
+func (a *app) termFor(key string) *terminal.Terminal {
+	t, _ := a.terminal(key).(*terminal.Terminal)
+	return t
+}
+
+func (a *app) setTerminal(key string, t application.Terminal) {
+	if c := a.connections(); c != nil {
+		c.SetTerminal(key, t)
+	}
+}
+
+func (a *app) connectionHooks() application.ConnectionHooks {
+	return application.ConnectionHooks{
+		RunOnMain: a.onMain,
+		OnState: func(state application.ConnectionState) {
+			a.onMain(func() { a.applyConnectionState(state) })
+		},
+		OnTerminal: func(key string, host model.Host, term application.Terminal) {
+			a.onMain(func() {
+				tabKey, _ := pane.Parse(key)
+				if key != tabKey {
+					a.terminalTitleChanged(key, host.Label())
+				}
+				a.rev.Set(a.rev.Peek() + 1)
+			})
+		},
+		OnTerminalGone: func(key string, host model.Host, term application.Terminal) {
+			a.onMain(func() { a.rev.Set(a.rev.Peek() + 1) })
+		},
+		OnHostConnected: func(key string, host model.Host) {
+			a.onMain(func() { a.refreshStore() })
+		},
+		OnTitle: func(key, title string) { a.terminalTitleChanged(key, title) },
+		OnPwd:   func(key, dir string) { a.terminalDirectoryChanged(key, dir) },
+		OnFocus: func(key string) { a.setActivePane(key) },
+		OnCopyProgram: func() {
+			a.onMain(func() { ui.Current().Toast(uiT301) })
+		},
+		OpenLink: a.requestLink,
+		OnSearch: func(key string, status application.TerminalSearchStatus) {
+			a.onMain(func() {
+				a.searchRes.Set(terminal.SearchStatus{
+					Text: status.Text, Total: status.Total, Selected: status.Selected, Searching: status.Searching,
+				})
+			})
+		},
+		OnOSC52Read: func(key string, req application.OSC52Request) {
+			a.onMain(func() {
+				if a.settings().OSC52Read == model.OSC52Ask {
+					r := req
+					a.clipPrompt.Set(&r)
+				}
+			})
+		},
+		OnTerminalKey: a.handleMacroTerminalKey,
+		OnCommand:     a.recordTerminalCommand,
+		TerminalSize: func() (int, int) {
+			cols, rows := 80, 24
+			a.onMain(func() { cols, rows = a.termSize() })
+			return cols, rows
+		},
+		FormatError: friendlySSHError,
+		ExitMessage: a.exitMessage,
+		LocalExitMessage: func(code int) string {
+			if code > 0 {
+				return fmt.Sprintf(uiT436, code)
+			}
+			return uiT435
+		},
+		PasswordPrompt: func(host model.Host) string {
+			return fmt.Sprintf(uiT011, host.User, host.Addr)
+		},
+		ReconnectWait: func(delay time.Duration, attempt int) string {
+			return fmt.Sprintf(uiT376, delay.Round(time.Second), attempt)
+		},
+		ReconnectStopped: func() string { return uiT323 },
+	}
+}
+
+func (a *app) applyConnectionState(state application.ConnectionState) {
+	tabKey := state.TabKey
+	if tabKey == "" {
+		tabKey, _ = pane.Parse(state.Key)
+	}
+	_, paneIndex := pane.Parse(state.Key)
+	if paneIndex > 0 {
+		a.paneStates[state.Key] = connState{
+			status: state.Status, err: state.Err, latency: state.Latency, exitCode: state.ExitCode,
+		}
+		a.rev.Set(a.rev.Peek() + 1)
+		return
+	}
+	tabs := slices.Clone(a.tabs.Peek())
+	found := false
+	for i := range tabs {
+		if tabs[i].key != tabKey {
+			continue
+		}
+		found = true
+		if state.Status != "" || tabs[i].status == "connecting" {
+			tabs[i].status = state.Status
+			tabs[i].err = state.Err
+		}
+		if state.Status == "connecting" || state.Status == "connected" {
+			tabs[i].exitCode = 0
+		}
+		if state.Status == "disconnected" || state.Status == "failed" {
+			tabs[i].exitCode = state.ExitCode
+		}
+		tabs[i].latency = state.Latency
+		break
+	}
+	if !found {
+		a.paneStates[state.Key] = connState{
+			status: state.Status, err: state.Err, latency: state.Latency, exitCode: state.ExitCode,
+		}
+		a.rev.Set(a.rev.Peek() + 1)
+		return
+	}
+	a.tabs.Set(tabs)
+	a.rev.Set(a.rev.Peek() + 1)
+	a.persistSessions()
+}
+
+// PromptSecret implements application.SecretPrompter using the modal UI.
+func (a *app) PromptSecret(ctx context.Context, sessionKey, kind, message string) (string, error) {
+	return a.askPrompt(ctx, sessionKey, kind, message)
+}
+
+// ConfirmHostKey implements application.HostKeyConfirmer using the inline
+// host-key confirmation card shown in the connecting state.
+func (a *app) ConfirmHostKey(ctx context.Context, prompt application.HostKeyPrompt) (bool, error) {
+	req := &hostKeyRequest{
+		host:   prompt.Host,
+		key:    model.HostKeyMaterial{Type: prompt.Type, Fingerprint: prompt.Fingerprint},
+		tabKey: prompt.SessionKey,
+		result: make(chan bool, 1),
+	}
+	a.mu.Lock()
+	a.hostKeys[prompt.SessionKey] = req
+	a.mu.Unlock()
+	refresh := func() {
+		a.onMain(func() { a.rev.Set(a.rev.Peek() + 1) })
+	}
+	refresh()
+	defer func() {
+		a.mu.Lock()
+		if a.hostKeys[prompt.SessionKey] == req {
+			delete(a.hostKeys, prompt.SessionKey)
+		}
+		a.mu.Unlock()
+		refresh()
+	}()
+	select {
+	case ok := <-req.result:
+		return ok, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(2 * time.Minute):
+		return false, errors.New(uiT309)
+	}
+}
+
+func (a *app) connectionSettings() model.Settings {
+	if a.services == nil {
+		return model.DefaultSettings()
+	}
+	settings, err := a.services.Settings.Get()
+	if err != nil {
+		log.Printf("load settings: %v", err)
+		return model.DefaultSettings()
+	}
+	return settings
+}

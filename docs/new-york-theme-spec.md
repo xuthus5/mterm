@@ -2,9 +2,9 @@
 
 状态：已实现，等待视觉验收  
 适用范围：Linux 桌面优先，MyGo 原生 UI，不引入 WebView  
-关联代码：`main.go:1708`（主题）、`internal/model/model.go:88`（设置）、`main_test.go:188`（对比度）、`screenshot_test.go:16`（截图基线）
+关联代码：`internal/presentation/theme/theme.go`（主题）、`internal/domain/model/model.go`（设置）、`internal/presentation/app/main_test.go`（对比度）、`internal/presentation/app/screenshot_test.go`（截图基线）
 
-落地结果：默认使用暖色 New York Light；深色为同体系变体；UI 使用系统字体；主题与终端色板位于 `theme_new_york.go`。
+落地结果：默认使用暖色 New York Light；深色为同体系变体；UI 使用系统字体；主题与终端色板位于 `internal/presentation/theme/theme.go`。
 
 ## 1. 设计目标
 
@@ -26,7 +26,7 @@
 
 ## 2. 当前问题
 
-当前主题集中在 `main.go:1708`，主要问题如下：
+当前主题集中在 `internal/presentation/theme/theme.go`，主要问题如下：
 
 - 边框 `#8a8a9f` 对深色背景对比度约 `4.86`，与正文接近，导致卡片、输入框、工具栏和分隔线全部抢占注意力。
 - 圆角同时存在 `4/5/6/8/10`，同类控件缺少统一规则。
@@ -205,14 +205,14 @@
 
 ## 7. 实现落点
 
-建议新增 `theme_new_york.go`，集中提供：
+主题实现集中在 `internal/presentation/theme/theme.go`，集中提供：
 
 - `NewYorkTheme(dark bool) *ui.Theme`
 - `NewYorkTerminalTheme(dark bool) *terminal.Theme`
 - 颜色、几何、字体和动效 Token
 - `StyleBuilder` 或公共样式辅助函数，避免业务组件直接散落颜色和圆角
 
-`main.go:1708` 的 `theme()` 只负责根据设置选择 preset，不再内嵌完整色板。业务组件通过语义 Token 和公共样式构造，不在每个页面重复写颜色、边框宽度和圆角。
+`internal/presentation/theme/theme.go` 的 `theme()` 只负责根据设置选择 preset，不再内嵌完整色板。业务组件通过语义 Token 和公共样式构造，不在每个页面重复写颜色、边框宽度和圆角。
 
 设置模型建议增加：
 
@@ -224,7 +224,7 @@ ThemePreset string // 默认 new_york；Dark 继续表示明暗变体
 
 测试策略需要同步调整：
 
-- `main_test.go:188` 不再要求所有 `Border` 对背景达到 `3:1`。
+- `internal/presentation/app/main_test.go` 不再要求所有 `Border` 对背景达到 `3:1`。
 - 正文、次要文本继续要求 `>= 4.5`。
 - `BorderStrong`、焦点环和交互控件边界要求 `>= 3.0`。
 - 新增终端主题的前景/背景、光标和选中文本对比度测试。

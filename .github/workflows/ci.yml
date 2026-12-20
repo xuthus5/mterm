@@ -22,13 +22,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            openssh-server libgtk-4-1 libgtk4-layer-shell0
+            openssh-server libgtk-4-1
       - name: Module tidy
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
       - name: Format
         run: test -z "$(gofmt -l $(find . -path ./third_party -prune -o -name '*.go' -print))"
+      - name: Architecture boundaries
+        run: sh scripts/check-architecture.sh
       - name: Vet
         run: go vet ./...
       - name: Test

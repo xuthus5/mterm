@@ -1,29 +1,26 @@
 # mterm Regression Matrix
 
-Run the focused checks below from the repository root. The full gate is
-reproduced by `sh scripts/ci-local.sh`: module tidiness, formatting, vet,
-unit tests, race, build, `go tool mygo build -platform linux/amd64`, release
-manifest generation, and SHA256 verification.
+Run focused checks from the repository root. The full local gate is
+`sh scripts/ci-local.sh` plus the six-target build loop documented in
+`docs/ears-storage-refactor.md`.
 
 | Area | EARS | Command | Evidence |
 |---|---|---|---|
-| Search | SEARCH-* | `go test -run 'TestSearch1000HostsP95Under50ms|TestKeyboardOnlySearchTabsAndNewSession' .` | prefix search P95 and keyboard search |
-| Connection state | CONN-* | `go test -run 'TestDial|TestProxyJump|TestOpenSSHEndToEnd' ./internal/sshx` | password/key/agent, timeout, jump chain, real sshd |
-| Persistence | STORE-* | `go test ./internal/store` | atomic write, migration, backup, CSV/JSON |
-| Settings | SET-* | `go test -run 'TestOptions|TestShortcut|TestSaveSettings|TestSettingsJSON' ./...` | safe defaults, shortcut recording and conflict fallback |
-| File transfer | SFTP-013..019 | `go test -run 'TestFileTransfer|TestLazyTaskRemote|TestTransferRemotePool|TestIsRemoteLogicalError|TestTransferSettings|TestSettingsTransfer' . && go test -run 'TestPipeline|TestGlobalLimiter|TestNoProgress|TestCompatibility|TestUploadResume|TestDownloadResume|TestCanceledUpload|TestStrictPersistence|TestStaleTemporary|TestLimiterCapacity' ./internal/transfer` | no fixed total timeout, bounded pipeline/global budget, resume/retention, persistence/compatibility, connection pool and transfer settings page |
-| Tabs | TAB-* | `go test -run 'TestSelectTab|TestMaxOpenTabs|TestRestoreSessions|TestSessionRunMarker|TestPersistSessionsTracks|TestFinishSessionRun|TestResumeRecovered|TestSixtyFour|TestSplit|TestClosingSplit|TestPaneReconnect|TestTwoShells' ./...` | switch latency, 64-tab cap, clean and unclean restart restore, split panes, independent reconnect and cleanup |
-| Local shell | LOCAL-001/002 | `go test -run 'TestLocalShell' .` | toolbar opens native terminal tabs directly without dialogs, independent PTY instances, real `$SHELL` input/output, close cleanup |
-| Certificate auth | CRED-010 | `go test -run 'TestDialCertificate|TestCertificateFor|TestHostFormRejectsUnreadableExplicitCertificate' ./...` | CA-signed user certificate, expired/mismatched cert rejection, OpenSSH convention path |
-| Terminal input | TERM-004/013 | `go test -run 'TestKeyboard|TestMouse|TestTerminalIME|TestTerminalRightClick|TestTenMiBurst' ./...` | Ctrl/Alt/paste, IME, program mouse, burst output |
-| History | HIST-001 | `go test -run 'TestCommandCapture|TestSensitiveAndBoundedHistory' ./...` | submitted-command capture and secret filtering |
-| Recovery | RECOV-001/005 | `go test -run 'TestTransientDisconnect|TestRestoreSessions|TestSessionRunMarker|TestPersistSessionsTracks|TestFinishSessionRun|TestResumeRecovered|TestSixtyFour' .` | buffer retained during reconnect, clean and unclean restart recovery, resource bounds |
-| Idle CPU | PERF-005 | `MTERM_IDLE_CPU_DURATION=5m go test -run TestKeepaliveIdleConnectionUsesNegligibleCPU -v ./internal/sshx` | CPU time bounded over a five-minute idle keepalive window |
-| Accessibility | A11Y-001/002/004 | `go test -run 'TestKeyboardOnly|TestFocusRing|TestReduceMotion' .` | keyboard only, focus pixels, motion policy |
-| List layout | UI-LIST-* | `go test -run 'TestList|TestFilePanelListScrollsHorizontallyWithoutOverlap|TestSidebarLongSessionNameStaysWithinSidebar|TestHistoryLongCommandStaysWithinRow|TestSessionManagementColumnsDoNotOverlap|TestTrustedHostsLongHostDoesNotOverlapSessionColumn' .` | unified clipping helpers, no column overlap, horizontal file-panel scroll, header/cell alignment |
-| UI copy | I18N-001 | `go test -run TestUICopyIsCentralized .` | AST scan rejects Chinese literals outside `ui_text.go` |
-| Startup library | BUILD-006 | `go test -run 'TestTerminalLoadRejectsWrongABILibrary|TestTerminalUnavailableMessageHasRebuildHint' .` | wrong-ABI load failure and rebuild hint |
-| Serial library (UI deferred) | SERIAL-001/002 (n/a in UI scope) | `go test -run 'TestOpenLinux' -v ./internal/serial` | raw termios, 8N1, read/write, TIOCEXCL and lock release in the retained internal library |
-| Screenshots | TEST-007 | `go test -run TestCaptureLayoutBaselines -update-baselines .` | PNG baselines in `docs/baselines/` |
-| Cross-platform build | BUILD-004/009 | `for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do GOOS=${target%/*} GOARCH=${target#*/} go build ./...; done` | local compile smoke for six targets; GitHub Actions `ci.yml` builds native packages/artifacts on ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15 and macos-15-intel; `release.yml` publishes on `v*` tags |
-| Release | BUILD-008 | `sh scripts/release-manifest.sh dist/linux-amd64` | SHA256SUMS and release-manifest.json |
+| Architecture boundaries | ARCH-001..009 | `sh scripts/check-architecture.sh` | dependency scan; only `internal/infrastructure/store/bbolt` imports bbolt |
+| Application services | ARCH-003..006, APP-001..007, VERIFY-001 | `go test ./internal/application -count=1` | host/group/identity, preseeded default-group protection and deletion modes, settings/history/macro, credentials, host keys, imports, connection/reconnect, local shell, tunnel and transfer pools with in-memory fakes |
+| bbolt storage | BBOLT-001..013, VERIFY-002/003 | `go test ./internal/infrastructure/store/bbolt -count=1` | permissions, buckets, settings groups, CRUD, rollback, seeded default-group persistence/cascade deletion, 10000 history, concurrent same-ms append, credentials, window state, tunnel CRUD/cascade, schema v1→v2 migration, corrupt/future/invalid schema, missing bucket, legacy JSON ignored |
+| Storage race | BBOLT-012 | `go test -race ./internal/infrastructure/store/bbolt -count=1` | concurrent readers/writers and close paths |
+| Settings and terminal | APP-002, UI-002 | `go test ./internal/presentation/app -run 'TestSettings|TestTransferSettings|TestShortcut' -count=1` | grouped persistence, transfer fields, copy-on-select/right-click, reset, data page without export/backup |
+| List layout | UI-LIST-* | `go test ./internal/presentation/app -run 'TestList|TestFilePanel|TestSessionManagement|TestGroupTable|TestTrustedHosts|TestHistoryLong|TestSidebarLong' -count=1` | unified clipping, no overlap, horizontal file-panel scroll, header/cell alignment |
+| Sessions and recovery | APP-003, TAB-* | `go test ./internal/presentation/app -run 'TestPersistSessions|TestFinishSessionRun|TestRestoreSessions|TestResumeRecovered|TestTransientDisconnect|TestSplit|TestPaneReconnect|TestSixtyFour' -count=1` | clean/unclean restore, split panes, reconnect, cleanup |
+| Local shell and tools | APP-007, TUNNEL-001..009 | `go test ./internal/presentation/app -run 'TestLocalShell|TestFilePanel|TestTunnel' -count=1 && go test ./internal/infrastructure/localshell ./internal/infrastructure/tunnel -count=1` | native local shell tabs, SFTP panels, saved tunnel CRUD, real local-forward self-check, duplicate-start rejection, stable transport identity, shared file/tunnel dock, per-tunnel stop, exposure confirmation and disconnect cleanup |
+| File transfer | SFTP-013..019, APP-007 | `go test ./internal/application -run 'TestTransfer|TestLazyRemote|TestFileTransfer' -count=1 && go test ./internal/presentation/app -run 'TestFileTransfer|TestFilePanel|TestTransferSettings' -count=1 && go test ./internal/infrastructure/transfer -count=1` | bounded pipeline, global budget, resume/retention, compatibility, dedicated/shared connection and settings page |
+| Terminal behavior | TERM-* | `go test ./internal/presentation/app -run 'TestTerminal|TestPasswordPrompt|TestRapidDoubleClick|TestSettingsTerminalMouseAndCopyOnSelect' -count=1` | cursor blink, right-click actions, copy-on-select, prompt isolation, rapid double click |
+| History and macros | APP-004/006 | `go test ./internal/application -run 'TestSettingsHistoryAndMacroServices' -count=1 && go test ./internal/presentation/app -run 'TestMacro|TestDangerousMacro' -count=1` | sensitive filtering, 10000 cap, search, macro order/dangerous flag, terminal-priority shortcuts and refresh |
+| Credentials | APP-005 | `go test ./internal/presentation/app -run 'TestHostForm|TestSessionCredential|TestPromptedPassword|TestDuplicateTab' -count=1` | form save/reload, prompt persistence, restart reuse, duplicate/copy cleanup |
+| Trusted hosts and keys | APP-001 | `go test ./internal/presentation/app -run 'TestTrustedHosts|TestKeyManagement|TestKeyInventory|TestKeyVault' -count=1` | list management, key scan/register/delete, masking |
+| UI copy and accessibility | A11Y-*, I18N-001 | `go test ./internal/presentation/app -run 'TestKeyboardOnly|TestFocusRing|TestReduceMotion|TestUICopyIsCentralized' -count=1` | keyboard-only flow, focus visibility, centralized copy |
+| Screenshots | TEST-007, UI-003 | `go test ./internal/presentation/app -run TestCaptureLayoutBaselines -count=1` | 20 PNG baselines in `docs/baselines/`; settings data-page removal covered by `TestSettingsDataPageOnlyKeepsDataKeyAndReset` |
+| Full gate | VERIFY-004 | `test -z "$(gofmt -l $(find . -path ./third_party -prune -o -name '*.go' -print))" && sh scripts/check-architecture.sh && go vet ./... && go test ./... -count=1 && go test -race ./... -count=1 && go build ./... && CGO_ENABLED=0 go build ./...` | executed 2026-12-20; all passed |
+| Six-target build | BBOLT-001, VERIFY-004 | `for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build ./...; done` | executed 2026-12-20; all six compiled without cgo |
+| MyGo package | VERIFY-004 | `go tool mygo build -platform linux/amd64 -o dist` | executed 2026-12-20; produced `dist/linux-amd64/mterm`, `libghostty-vt.so`, metadata, PNG icons, deb/rpm/tar.gz |

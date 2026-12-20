@@ -1,13 +1,12 @@
 # mterm EARS 实现清单
 
-版本：`0.9`  
+版本：`1.0`
 状态：实现闭环核验（Linux amd64 可运行、可真实连接；状态以代码路径和测试/构建证据为准）  
 范围：Linux 桌面优先，MyGo 原生 UI，无 WebView；真实 SSH + 远端 PTY；MyGo `terminal.View` 负责 VT 解析和绘制。
 
 > 执行版实现规格与逐条工作包见 [`ears-implementation-plan.md`](ears-implementation-plan.md)。
 
-当前统计（含 `A11Y-*` 等带数字前缀的 ID）：共 **199 条**，`done 195 / partial 2 / todo 0 / n/a 2`。  
-P0：`84/0/0/0`；P1：`77/1/0/0`；P2：`34/1/0/2`（done/partial/todo/n/a）。未闭环详情集中在实施计划第 5 节。
+当前状态：分层与 bbolt 存储重写已完成 **38/38**，详见 [`ears-storage-refactor.md`](ears-storage-refactor.md) 与 [`storage-bbolt.md`](storage-bbolt.md)。本文保留产品 EARS 验收基线；未闭环项仍以实施计划第 5 节为准。
 
 ---
 
@@ -39,13 +38,13 @@ P0：`84/0/0/0`；P1：`77/1/0/0`；P2：`34/1/0/2`（done/partial/todo/n/a）�
 
 ### 0.4 第一版事实基线
 
-- `main.go` 已使用 `mygo.Window`、MyGo `ui` 和 `terminal.View` 组成原生桌面界面。
+- `internal/presentation/app` 使用 `mygo.Window`、MyGo `ui` 和 `terminal.View` 组成原生桌面界面；`cmd/mterm/main.go` 是唯一 composition root。
 - SSH 已使用 `golang.org/x/crypto/ssh` 建立真实 TCP + SSH 会话，不再启动本地 `bash` 冒充远端。
 - 认证已覆盖密码、OpenSSH 私钥、OpenSSH 用户证书、ssh-agent 和 keyboard-interactive。
 - 标签支持原生左右分屏；两个窗格各自持有终端、连接尝试和自动重连状态。
 - 终端通过 `terminal.Options.Conn` 接收 SSH 会话；`libghostty-vt` 负责 ANSI/VT 解析和绘制。
-- 主机、分组和设置保存在应用数据目录的 `mterm.json`，采用临时文件 + rename 原子写入。
-- 密码和私钥口令优先保存到系统钥匙串（Secret Service/`secret-tool`）；钥匙串不可用时仅保留在进程内存，绝不写入 `mterm.json`。
+- 主机、分组、密钥索引、设置、会话、宏、历史、凭据、窗口状态和隧道配置统一保存在应用数据目录的 `mterm.db`（bbolt，schema version 2）；不再读取、迁移或创建旧 JSON 文件。
+- 当前过渡实现：主机密码和私钥口令保存在 bbolt 独立 `credentials` bucket（键为 `hostID#password` / `hostID#passphrase`），同时保留系统钥匙串读取/回填尝试；后续安全阶段迁移到加密存储或系统钥匙串。
 - 主机密钥使用应用私有 `known_hosts`，首次连接需确认，指纹变化会阻断连接；校验同时兼容读取 `~/.ssh/known_hosts`，但新增信任始终写入应用私有文件。
 - 已真实验证：本机 OpenSSH、私钥登录、主机密钥确认、终端显示和远端 PTY 尺寸同步。
 
@@ -67,7 +66,7 @@ P0：`84/0/0/0`；P1：`77/1/0/0`；P2：`34/1/0/2`（done/partial/todo/n/a）�
 - 不自研 ANSI/VT 解析器。
 - P2 的 SFTP、端口转发和本地 Shell 已有实现；串口当前仅保留内部库，UI 入口暂缓；真实 SFTP subsystem 的验收仍单列。
 - 不承诺 Windows/macOS 首发。
-- 不把密码、私钥材料或口令写入普通配置文件。
+- 后续安全阶段不把密码、私钥材料或口令明文写入普通配置文件；当前过渡阶段仅允许 `credentials` bucket 的明文凭据，且不提供导出/备份入口。
 
 ### 1.3 已采用的架构决策
 
@@ -75,44 +74,25 @@ P0：`84/0/0/0`；P1：`77/1/0/0`；P2：`34/1/0/2`（done/partial/todo/n/a）�
 |---|---|---|
 | ADR-001 | UI 使用 MyGo `ui`，终端使用 `terminal.View` | 已采用 |
 | ADR-002 | SSH 使用 `golang.org/x/crypto/ssh` | 已采用 |
-| ADR-003 | SSH 会话实现 `io.ReadWriteCloser + Resize`，直接传给 `terminal.Options.Conn` | 已采用，见 `internal/sshx` |
+| ADR-003 | SSH 会话实现 `io.ReadWriteCloser + Resize`，直接传给 `terminal.Options.Conn` | 已采用，见 `internal/infrastructure/ssh` |
 | ADR-004 | `libghostty-vt.so` 是运行时动态库，随应用分发 | 已采用 |
-| ADR-005 | 持久化使用单个版本化 JSON 文件，原子替换 | 已采用 |
-| ADR-006 | 秘密默认只保存在进程内存或系统钥匙串，不进入 JSON | 已采用，见 `internal/secretstore` |
-| ADR-007 | 主机密钥 fail-closed，未知主机确认，指纹变化阻断 | 已采用，见 `internal/hostkey` |
-| ADR-008 | 每个标签持有独立连接尝试和可取消 context | 已采用，见 `connectAttempt` |
-| ADR-009 | 先按职责拆出数据、存储、主机密钥和 SSH 包，UI 组合根保留 `main.go` | 已采用；本轮不继续拆 UI |
+| ADR-005 | 持久化使用 bbolt 单库 `mterm.db`，按 bucket 与事务组织 | 已采用，见 `internal/infrastructure/store/bbolt` |
+| ADR-006 | 秘密优先读系统钥匙串；当前过渡阶段在 bbolt `credentials` bucket 明文保存，后续安全阶段替换 | 过渡实现，见 `CredentialService` 与 `internal/infrastructure/store/bbolt` |
+| ADR-007 | 主机密钥 fail-closed，未知主机确认，指纹变化阻断 | 已采用，见 `internal/infrastructure/hostkey` |
+| ADR-008 | 每个标签持有独立连接尝试和可取消 context | 已采用，见 `internal/application/connection_manager.go` |
+| ADR-009 | 采用 `cmd -> presentation -> application -> domain` 分层，基础设施经端口注入 | 已采用；旧 JSON 存储和根包 UI 已删除 |
 
 ### 1.4 当前包结构
 
 ```text
-main.go                 # MyGo App、窗口、布局、标签、会话生命周期、表单和对话框
-settings.go             # 设置页、备份、资产导入导出
-ui_features.go          # 分组、拖放、主机移动
-ui_credentials.go       # 密钥生成
-trusted_hosts_ui.go     # 已信任主机右侧列表、搜索、关联会话和删除管理
-ui_import.go            # OpenSSH config 导入、快速连接
-ui_shortcuts.go         # 标签和终端快捷键
-sftp_ui.go              # SFTP 面板与传输任务
-tools_ui.go             # 隧道、本地 Shell
-internal/model/         # Host、Group、Identity、Settings、File
-internal/store/         # 原子 JSON 存储、CRUD、迁移、备份、导入导出
-internal/sshx/          # TCP/SSH、认证、ProxyJump、PTY、keepalive、命令通道
-internal/session/       # 会话状态机与有上限重连
-internal/hostkey/       # OpenSSH known_hosts 兼容校验、列表和删除
-internal/credential/    # 私钥检查与 Ed25519 生成
-internal/security/      # URL、路径、权限和脱敏策略
-internal/terminalx/     # terminal.Options 工厂
-internal/history/       # 有界历史与敏感命令过滤
-internal/macro/         # 宏 CRUD、危险命令和快捷键冲突
-internal/sftpx/         # SFTP subsystem 适配
-internal/transfer/      # 临时文件、原子替换、重试和取消
-internal/tunnel/        # local/remote/SOCKS5 隧道
-internal/batch/         # 独立批量执行引擎（未接入当前 UI）
-internal/serial/        # 串口校验、独占锁和读协程（UI 暂缓）
-internal/localshell/    # 独立进程组与关闭
-internal/config/        # OpenSSH config 和快速连接解析
-internal/secretstore/   # 系统钥匙串访问与不可用降级
+cmd/mterm/main.go              # 唯一 composition root：数据库、日志、适配器装配和退出关闭
+internal/domain/               # 纯 Go 模型与规则（model/history/macro/security/session/sessionimport/sshconfig/transfer）
+internal/application/          # 用例服务与端口（host/group/identity/settings/history/macro/credential/session/sftp/tunnel/import）
+internal/infrastructure/       # SSH/SFTP/传输/隧道/主机密钥/钥匙串/本地 Shell/终端/日志/bbolt 适配器
+  store/bbolt/                 # 唯一 import go.etcd.io/bbolt 的包
+internal/presentation/         # 原生 MyGo UI（app/components/pages/theme/i18n）
+internal/platform/pane/        # 窗格 key 工具
+```
 ```
 
 ### 1.5 当前核心接口
@@ -165,7 +145,7 @@ idle
 | SHELL-007 | P0 | 当窗口或侧栏宽度变化时，终端必须按实际列数和行数布局，不得固定使用 `80×24`。 | done | 远端 `stty size` 实测 `48 74` |
 | SHELL-008 | P0 | 当用户切换深色/浅色主题时，应用壳和所有已打开终端必须同步切换。 | done | 手工 + 截图 |
 | SHELL-009 | P0 | 当没有打开标签时，系统必须显示可操作的空白状态，不得显示伪终端输出。 | done | 手工 |
-| SHELL-010 | P1 | 当应用重启时，系统必须恢复侧栏宽度、折叠状态、主题和导航页；窗口位置仅在可见屏幕内恢复。 | done | `window_state.go` + `SetWindowStateStore` + `StateKey: mterm.main`；配置字段见 `saveSettings` |
+| SHELL-010 | P1 | 当应用重启时，系统必须恢复侧栏宽度、折叠状态、主题和导航页；窗口位置仅在可见屏幕内恢复。 | done | bbolt `window_state` bucket + `SetWindowStateStore` + `StateKey: mterm.main`；`TestWindowStatesPersistAllFields` |
 | SHELL-011 | P1 | 当用户在“总览 / 会话 / 宏”之间切换时，导航选中态和工作区内容必须一致。 | done | 手工 |
 | SHELL-012 | P2 | 当应用被重复启动时，系统必须聚焦已有窗口，不得创建第二个实例。 | done | `RequestSingleInstanceLock` + `OnSecondInstance` 还原/显示/聚焦窗口并处理主机参数 |
 
@@ -177,14 +157,15 @@ idle
 | HOST-002 | P0 | 当用户编辑主机时，系统必须保留未修改字段和 `CreatedAt`，不得用默认值覆盖已保存配置。 | done | 代码审查 |
 | HOST-003 | P0 | 当用户删除主机时，如果存在打开中的会话或关联资源，系统必须在确认前展示影响范围。 | done | `deleteHostDialog` 统计并展示打开标签数；`closeTab` 同时停止该会话的隧道/SFTP |
 | HOST-004 | P0 | 当用户连接主机时，系统必须按主机记录的用户名、端口和认证配置建立真实 SSH 连接，不得回退到本地 shell。 | done | 集成测试 + 真实 OpenSSH |
-| HOST-005 | P0 | 系统必须支持分组的创建、重命名、删除和主机移动；删除非空分组时不得静默丢弃主机。 | done | `ui_features.go` 分组管理 UI；`RemoveGroupWithMove` + `TestRemoveGroupKeepsHosts` |
+| HOST-005 | P0 | 系统必须首次初始化即预置 ID 为 `default`、名称为“默认分组”的初始默认分组，并支持创建、重命名、删除、切换默认和主机移动；只有当前被标记为默认的分组不得删除，切换默认后原分组恢复可删除且重启后不得被重新预置；删除非空分组时不得静默丢弃会话，必须选择迁移到默认分组或连同会话一起删除。 | done | `model.DefaultGroupID` / `DefaultGroupName`、bbolt `ensureDefaultGroupTx` 一次性标记、`GroupService.SetDefault` / `RemoveWithDefault` / `RemoveWithDelete`；`TestPreseededDefaultGroupIsAvailableOnFirstLaunch`、`TestGroupDefaultProtectionAndDeletionModes`、`TestDeletedDefaultGroupIsNotResurrectedAfterReopen`、`TestDefaultGroupPersistenceAndCascadeDeletion`、`TestGroupManagementMarksDefaultAndDeletesWithChoice` |
 | HOST-006 | P0 | 当用户输入搜索词时，系统必须按主机名、地址、用户名、分组名、环境、项目、备注和标签进行大小写不敏感匹配，并即时更新树。 | done | `tree()` 全文匹配；`TestSessionSearchMatchesAssetFields` |
 | HOST-007 | P0 | 紧凑会话树不得显示伪造的连接状态或延迟；真实连接状态必须由会话工作区表达。 | done | 侧栏不渲染状态点与延迟；真实状态来自标签状态 |
-| HOST-008 | P0 | 当用户按 Enter 或双击主机时，系统必须打开或聚焦对应标签。 | done | `Tree.OnActivate` 统一调用 `openHost`；单击、Enter、双击同一路径 |
+| HOST-008 | P0 | 当用户按 Enter 或双击主机时，系统必须打开或聚焦对应标签。 | done | `Tree.OnActivate` 统一调用 `openHost`；单击仅选中，双击/Enter 打开或聚焦标签；`TestSessionSidebarSingleClickSelectsAndDoubleClickOpens`、`TestKeyboardOnlySearchTabsAndNewSession` |
 | HOST-009 | P1 | 系统必须支持主机复制、快速连接、标签、环境、项目和备注字段。 | done | 主机表单字段、树右键“复制主机”、`quickConnectDialog`/`config.QuickConnect` 已接入 |
 | HOST-010 | P1 | 当用户拖动排序时，系统必须持久化分组和主机顺序。 | done | `Tree.Drag/OnDrop` -> `reorderHost` -> `SortHosts`；`TestGroupMoveAndSorting` |
-| HOST-011 | P1 | 当导入 OpenSSH 配置时，系统必须支持 `Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 的常用子集，并对不支持项给出诊断。 | done | `internal/config.Parse` 支持六项字段；`importDiagnostics` 展示通配符/Match/Include/无效 Port 诊断；`config_test.go` |
+| HOST-011 | P1 | 当导入 OpenSSH 配置时，系统必须支持 `Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 的常用子集，并对不支持项给出诊断。 | done | `internal/domain/sshconfig.Parse` 支持六项字段；`importDiagnostics` 展示通配符/Match/Include/无效 Port 诊断；`sshconfig_test.go` |
 | HOST-012 | P1 | 当导入存在重复主机时，系统必须允许跳过或覆盖，且确认前不得写入数据。 | done | `importConfigDialog` 预览 + `importOverwrite` 开关；确认后才 `commitImportConfig` 写入 |
+| HOST-013 | P1 | 总览会话管理必须采用“会话 / 分组”双页签和统一“创建”菜单；分组页签展示包括空分组在内的分组与会话数，支持设为默认、重命名、删除、点击筛选会话；有未分组会话时必须保留只读虚拟“未分组”行用于筛选；新建会话分组使用下拉框并在未选择时使用默认分组，筛选态预填所选分组。 | done | `session_management.go` 页签/创建菜单/分组表单/筛选面包屑；`TestOverviewCreateMenuCreatesGroupAndRejectsInvalidNames`、`TestGroupTabFiltersSessionsAndPrefillsNewSession`、`TestNewSessionGroupDropdownDefaultsToMarkedGroup`、`TestGroupListKeepsVirtualUngroupedBucket`、`TestGroupTableLongNameDoesNotOverlapActions` |
 
 ### 2.3 认证、密钥与敏感信息
 
@@ -192,7 +173,7 @@ idle
 |---|---|---|---|---|
 | CRED-001 | P0 | 系统必须支持 ssh-agent、私钥文件和密码三类认证，并允许按主机选择。 | done | SSH 集成测试 |
 | CRED-002 | P0 | 当使用私钥认证时，系统必须支持 OpenSSH 私钥和带口令私钥；口令错误必须可重试且不得写入日志。 | done | 私钥集成测试 |
-| CRED-003 | P0 | 当使用密码认证时，系统必须默认只在当前会话内保存密码；不得静默持久化。 | done | 内存 `secrets` map |
+| CRED-003 | P0 | 当使用密码认证时，系统必须记住用户输入的密码，使后续连接和重启后无需重复输入；当前过渡阶段允许本地明文凭据，后续迁移到安全存储。 | partial | bbolt `credentials` bucket + 内存缓存；`TestHostFormSavesAndReloadsPassword`、`TestSessionCredentialUsesPersistedPassword`、`TestPromptedPasswordIsPersistedForPasswordHosts`、`TestCredentialsPersistDeleteAndEmptyValue`；安全存储迁移待后续完成 |
 | CRED-004 | P0 | 当密码、私钥口令或认证失败进入日志时，系统必须脱敏。 | done | 代码审查，错误文本不含秘密 |
 | CRED-005 | P0 | 当私钥被引用时，系统必须校验文件存在、格式有效和权限是否过宽。 | done | `credential.CheckKey` + 主机表单警告；`TestCheckKeyWarnsOnOpenPermissions`、`TestCheckKeyRejectsMissingAndBad` |
 | CRED-006 | P1 | 系统必须支持生成 Ed25519 密钥并展示公钥。 | done | `credential.GenerateEd25519` + `ui_credentials.go`；`TestGenerateEd25519AndCheck`、`TestGenerateRefusesExisting` |
@@ -219,7 +200,7 @@ idle
 | CONN-009 | P0 | 当用户关闭标签或窗口时，系统必须幂等关闭 stdin、session、channel 和 TCP，不留下 goroutine。 | done | `sync.Once` + `-race` |
 | CONN-010 | P0 | 当多个标签同时连接时，系统必须维护独立会话；关闭一个标签不得影响其他标签。 | done | 每标签独立 map/attempt |
 | CONN-011 | P1 | 系统必须支持 keepalive；连续失败达到阈值后才判定断线。 | done | `keepalive(every, fails)` 连续失败计数；`TestKeepaliveClosesAfterConsecutiveFailures`、`TestKeepaliveSuccessResetsConsecutiveFailures` |
-| CONN-012 | P1 | 异常断开且开启自动重连时，系统必须按有上限的指数退避重连，并允许取消。 | done | `scheduleReconnect` 指数退避；`internal/session` 上限与取消；`TestReconnectStopsAtLimit`、`TestCancelStopsRetry` |
+| CONN-012 | P1 | 异常断开且开启自动重连时，系统必须按有上限的指数退避重连，并允许取消。 | done | `ConnectionManager.ScheduleReconnect` 指数退避；`internal/domain/session` 上限与取消；`TestReconnectStopsAtLimit`、`TestCancelStopsRetry` |
 | CONN-013 | P1 | 手动重连必须复用原标签和终端视图，清理旧通道后再建立新会话。 | done | 失败页“重试”复用标签 |
 | CONN-014 | P1 | 系统必须支持可选登录后启动命令，并区分交互 shell 和命令模式。 | done | 有启动命令时 `session.Start`，否则 `session.Shell` |
 | CONN-015 | P1 | 使用 `ProxyJump` 时必须建立跳板链路，并明确报告失败阶段。 | done | `TestProxyJumpBuildsRealTwoHopChain` 覆盖两个进程内 SSH 服务端；`TestProxyJumpReportsTargetDialStage` 验证失败阶段 |
@@ -255,7 +236,7 @@ idle
 | TERM-010 | P1 | 终端输出链接必须可点击，外部 URL 限制 `http`/`https` 并请求确认。 | done | `security.HTTPURL` + `requestLink` + `linkDialog`；`TestOpenLinkRejectsUnsafeSchemes` |
 | TERM-011 | P1 | 系统必须支持字体族、字号、光标、闪烁、滚动回看和主题设置，并在新终端生效。 | done | `terminalx.Options` 映射全部字段；设置页可编辑；`TestOptionsMapping` |
 | TERM-012 | P1 | 程序通过 OSC 设置标题时，系统必须清洗控制字符后更新标签；手动重命名优先。 | done | `terminalTitleChanged` + `sanitizeTerminalTitle` + `ManualTitle`；`TestSanitizeTerminalTitle` |
-| TERM-013 | P1 | 系统必须支持选中即复制、右键菜单和可配置内边距，且不破坏程序鼠标模式。 | done | `CopyOnSelect`、右键菜单和 Padding 已接入；`TestTerminalRightClickReachesTrackingProgram` 验证程序鼠标模式的 SGR 序列 |
+| TERM-013 | P1 | 系统必须支持选择即复制（默认开启）、可配置鼠标右键行为（默认展示菜单，可选右键即粘贴）和可配置内边距，且不破坏程序鼠标模式。 | done | `CopyOnSelect`、`RightClickAction` 与 Padding 已接入终端设置页并实时应用到已有终端；`TestOptionsMapSafeDefaults`、`TestTerminalSetRightClickPasteAppliesLive`、`TestSettingsTerminalMouseAndCopyOnSelect`；`TestTerminalRightClickReachesTrackingProgram` 验证程序鼠标模式的 SGR 序列 |
 | TERM-014 | P1 | 滚动缓冲达到上限时必须淘汰最旧内容，不得无限增长。 | done | `Settings.Scrollback` 已传入终端 |
 
 ### 2.7 标签与会话
@@ -270,7 +251,7 @@ idle
 | TAB-006 | P0 | 标签右键菜单必须支持复制终端、重命名、关闭、关闭其他、关闭全部；危险操作需确认。 | done | `duplicateTab`、`beginRename/submitRename`、`closeAllDialog` 已接入；关闭全部走确认 |
 | TAB-007 | P1 | 系统必须支持 `Ctrl+Tab`、`Ctrl+Shift+Tab`、`Ctrl+1..9` 标签快捷键。 | done | `ui_shortcuts.go` 注册切换和数字定位，越界安全 |
 | TAB-008 | P1 | 应用重启后必须恢复标签列表和活动标签；正常退出时不自动重连，异常退出时必须自动重连上次仍处于活动状态的会话。 | done | `session-running` 标记区分正常/异常退出；`persistSessions` 保存 `Active`，`resumeRecoveredSessions` 在终端加载后重连；`TestSessionRunMarkerLifecycle`、`TestPersistSessionsTracksActiveConnections`、`TestResumeRecoveredSessionsStartsConnectionAttempt` |
-| TAB-009 | P2 | 标签内部必须支持分屏和窗格独立重连。 | done | 每窗格独立 key、`terminal.Terminal`、连接、attempt、重试状态；`ui.SplitPercent` 原生分屏；`pane_test.go`、`split_ui_test.go` 覆盖创建/渲染/关闭/独立状态；`internal/sshx/parallel_test.go` 覆盖两个 shell 独立结束 |
+| TAB-009 | P2 | 标签内部必须支持分屏和窗格独立重连。 | done | 每窗格独立 key、`terminal.Terminal`、连接、attempt、重试状态；`ui.SplitPercent` 原生分屏；`internal/platform/pane/pane_test.go`、`split_ui_test.go` 覆盖创建/渲染/关闭/独立状态；`internal/infrastructure/ssh/parallel_test.go` 覆盖两个 shell 独立结束 |
 
 ### 2.8 设置与持久化
 
@@ -279,8 +260,8 @@ idle
 | SET-001 | P0 | 系统必须持久化主题、侧栏宽度、字体、字号、滚动回看、光标、keepalive、重连和连接超时。 | done | `model.Settings` + `settingsDialog` + `saveSettingsForm` 覆盖全部字段 |
 | SET-002 | P0 | 设置值非法时必须使用安全默认值，不得导致启动失败。 | done | `normalizeSettings` + 启动警告；`TestNormalizeSettingsWarnings` |
 | SET-003 | P0 | 系统必须使用应用数据目录保存配置和 known_hosts；目录 `0700`，敏感文件 `0600`。 | done | 存储单测 |
-| SET-004 | P0 | schema 版本不兼容时必须拒绝破坏性覆盖，先备份或提示恢复。 | done | v1 迁移备份、未来版本拒绝；`TestOpenMigratesV1AndKeepsBackup`、`TestOpenRejectsFutureSchemaWithoutTouchingFile` |
-| SET-005 | P1 | 系统必须支持设置重置、数据目录查看和备份导出，备份默认不含明文秘密。 | done | 设置页重置/数据目录/备份/导出；`TestBackupAndRestore`、`TestExportImportAndNoSecrets` |
+| SET-004 | P0 | schema 版本不兼容时必须拒绝破坏性覆盖且不得修改数据库。 | done | bbolt 未来版本返回 `ErrFutureSchema` 且文件字节不变；`TestFutureSchemaRejectedWithoutModification`、`TestInvalidSchemaVersionRejectedWithoutModification` |
+| SET-005 | P1 | 系统必须支持设置重置和数据目录查看，且数据页只保留数据目录、密钥管理与恢复默认。 | done | `settingsDataPage` 三项入口；`TestSettingsDataPageOnlyKeepsDataKeyAndReset`、`TestSettingsWindowLifecycle`；导出/备份入口已移除 |
 | SET-006 | P1 | 系统必须提供快捷键自定义与冲突检测。 | done | `TestShortcutRecorderUpdatesSettingAndPersists`、`TestSaveSettingsRejectsDuplicateShortcutAndFallsBack`、`TestSettingsJSONCarriesShortcutOverrides` |
 
 ---
@@ -294,9 +275,8 @@ idle
 | ASSET-001 | P1 | 主机必须提供标签、环境、项目、备注和最后连接时间字段。 | done | `model.Host` 字段齐全；主机表单和列表已接入 |
 | ASSET-002 | P1 | 环境、项目、备注和标签必须作为主机字段参与会话树全文搜索；侧栏不得再显示独立的下拉筛选控件。 | done | `tree()` 全文匹配；紧凑侧栏测试与 `TestSearch1000HostsP95Under50ms` |
 | ASSET-003 | P1 | 系统必须支持单主机编辑、移动分组和删除。 | done | 主机表单、分组对话框及删除确认；`PutHost`、`RemoveHost` |
-| ASSET-004 | P1 | 删除分组时必须选择迁移目标或明确移动到“未分组”。 | done | `deleteGroupDialog` 选择目标；`RemoveGroupWithMove`；`TestRemoveGroupKeepsHosts` |
-| ASSET-005 | P1 | 系统必须以版本化 JSON/CSV 导出主机资产，默认不含秘密。 | done | 版本化 JSON 导入导出；设置页 CSV 导出；`TestExportImportAndNoSecrets`、`TestImportFailureKeepsData`、`TestExportCSVOmitsSecretsAndEscapesFormulas` |
-| ASSET-006 | P1 | 导出敏感字段时必须二次确认并限制文件权限。 | done | `exportKeyDialog` 二次确认、`0o600` 写文件 |
+| ASSET-004 | P1 | 删除非空分组时必须选择迁移到默认分组，或明确连同分组的会话一起删除。 | done | `deleteGroupDialog` 处理方式选择；`GroupService.RemoveWithDefault` / `RemoveWithDelete`；`TestGroupManagementMarksDefaultAndDeletesWithChoice` |
+> 说明：资产导出、导出含密钥、配置备份与恢复相关 EARS 已在 bbolt 重构中明确移除，不再作为产品能力保留。
 
 ### 3.2 总览与会话管理
 
@@ -306,9 +286,9 @@ idle
 | OVERVIEW-002 | P1 | 会话管理列表必须提供连接、编辑、复制和删除操作，并在连接状态变化时实时刷新状态标记。 | done | `sessionManagementList()`、`openManagedHost()`、`duplicateHost()`；`TestSessionManagementRowsOpenEditAndDuplicateHosts` |
 | OVERVIEW-003 | P1 | 会话管理必须提供 CSV 导入入口；导入对话框必须支持 MSSH、PuTTY、SecureCRT、MobaXterm、mterm 和自定义 CSV，自动识别 Provider 并给出可编辑字段映射与默认值。 | done | `openSessionCSVImport()`、`sessionCSVImportDialog()`、`sessionimport.DetectProvider()`、`BuildMapping()`；`TestSessionCSVImportDialogMapsAndImportsHost`、`TestDetectProvider`、`TestBuildMappingProviders` |
 | OVERVIEW-004 | P1 | 导入前必须展示最多 20 行预览和总行数，并对密码、口令、私钥及 identity file 等敏感列遮罩；确认前不得写入会话数据。 | done | `PreviewCSV()`、`sessionCSVImportDialog()`；`TestPreviewLimitsRowsAndMasksSensitiveColumns`、`TestSessionCSVImportDialogMapsAndImportsHost` |
-| OVERVIEW-005 | P1 | CSV 导入必须拒绝超过 10 MiB 或 10,000 行的文件，校验必填字段和逐行字段；无效行必须独立报告且不得阻断其他有效行。 | done | `internal/sessionimport` 大小/行数限制、`ValidateMapping()`、`ParseFile()`；`TestPreviewRejectsInvalidAndOversizedCSV`、`TestMissingRequired`、`TestParseFileIsolatesInvalidRows` |
+| OVERVIEW-005 | P1 | CSV 导入必须拒绝超过 10 MiB 或 10,000 行的文件，校验必填字段和逐行字段；无效行必须独立报告且不得阻断其他有效行。 | done | `internal/domain/sessionimport` 大小/行数限制、`ValidateMapping()`、`ParseFile()`；`TestPreviewRejectsInvalidAndOversizedCSV`、`TestMissingRequired`、`TestParseFileIsolatesInvalidRows` |
 | OVERVIEW-006 | P1 | 导入重复会话时必须支持跳过或覆盖策略；覆盖时保留原会话的 ID、创建时间、最后连接时间、排序、证书、启动命令和 agent forwarding 设置。 | done | `applySessionCSVImport()`、`TestApplySessionCSVImportDuplicatePolicies` |
-| OVERVIEW-007 | P1 | 导入的密码必须按现有密钥策略保存，不得进入 `mterm.json`；私钥认证必须按公钥、密钥名称或路径解析现有密钥，歧义或缺失时拒绝该行。 | done | `setSecret()`/钥匙串回退、`resolveSessionCSVKey()`；`TestSessionCSVImportDialogMapsAndImportsHost`、`TestResolveSessionCSVKeyUsesPublicKeyNameAndRejectsAmbiguity`、`TestParseFileMapsFieldsAndPreservesPasswordWhitespace` |
+| OVERVIEW-007 | P1 | 导入的密码必须保存到当前凭据存储（过渡阶段为本地 `credentials`，后续迁移到安全存储）；私钥认证必须按公钥、密钥名称或路径解析现有密钥，歧义或缺失时拒绝该行。 | partial | `setSecret()`/本地凭据/钥匙串回退、`resolveSessionCSVKey()`；`TestSessionCSVImportDialogMapsAndImportsHost`、`TestResolveSessionCSVKeyUsesPublicKeyNameAndRejectsAmbiguity`、`TestParseFileMapsFieldsAndPreservesPasswordWhitespace`；安全存储迁移待后续完成 |
 
 ### 3.3 会话导入解析
 
@@ -316,7 +296,7 @@ idle
 |---|---|---|---|---|
 | IMPORT-001 | P1 | 当 CSV 使用 UTF-8 BOM、不同大小写或归一化后的表头别名时，系统必须正确识别表头和重复映射，并拒绝未知目标字段。 | done | `NormalizeHeader()`、别名表、`ValidateMapping()`；`TestNormalizeHeaderAndBOM`、`TestValidateMappingRejectsUnknownValues` |
 | IMPORT-002 | P1 | 当分组路径或标签使用 JSON 数组或分隔符形式时，系统必须将其规范化为分组和标签，同时保留列表中的空项用于合法性校验。 | done | `ParseFile()`、`ensureSessionCSVGroup()`；`TestParseFileAcceptsDelimitedListsAndDefaults`、`TestSessionCSVImportDialogMapsAndImportsHost` |
-| IMPORT-003 | P1 | 导入完成时必须展示逐行结果及导入、更新、跳过、失败汇总；系统钥匙串不可用时必须明确提示密码仅在当前进程内存中保留。 | done | `applySessionCSVImport()`、`sessionCSVImportSummary()`；`TestSessionCSVImportDialogMapsAndImportsHost` |
+| IMPORT-003 | P1 | 导入完成时必须展示逐行结果及导入、更新、跳过、失败汇总；本地凭据保存失败时必须给出提示。 | partial | `applySessionCSVImport()`、`sessionCSVImportSummary()`；`TestSessionCSVImportDialogMapsAndImportsHost`；当前密码默认保存到本地 `credentials`，安全存储迁移待后续完成 |
 
 ### 3.3 命令历史与宏
 
@@ -328,6 +308,7 @@ idle
 | MACRO-002 | P1 | 在宏侧栏点击宏条目时，系统必须把展开后的命令写入当前终端，不得伪造执行成功；宏模式右侧必须继续显示终端会话，不得展示独立宏列表或批量执行页面。 | done | `sidebar()` 保留宏列表；`workspace()` 在宏模式显示 `terminalWorkspace()`；`TestMacroModeKeepsTerminalWorkspaceWithoutBatchPage` |
 | MACRO-003 | P1 | 宏匹配高危命令时必须在执行前确认。 | done | `macro.Dangerous` + `confirmMacroRun`；`TestMacroValidationConflictsAndDanger` |
 | MACRO-004 | P1 | 重复快捷键必须提示冲突并阻止保存。 | done | `Manager.Put` 同作用域快捷键冲突；`TestMacroValidationConflictsAndDanger` |
+| MACRO-005 | P1 | 当焦点位于会话终端时，宏快捷键必须在终端 keybind 和远端程序之前执行；非终端页面不触发宏快捷键。 | done | 终端 `OnKey` 优先路由 `handleMacroTerminalKey`；`TestMacroShortcutRunsInTerminalBeforeTerminalInput`、`TestMacroShortcutBindingRefreshesAfterSaveAndUpdate`、`TestNativePortForwardsOnKeyToTerminalOptions` |
 
 ### 3.4 日志与可观测性
 
@@ -377,11 +358,15 @@ idle
 
 | ID | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|
-| TUNNEL-001 | P2 | 支持本地、远程和 SOCKS5 动态转发。 | done | `internal/tunnel` 实现 Local/Remote/SOCKS5；`TestLocalForwardLifecycleAndIdempotentStop`、`TestRemoteForwardAndManagerClose`、`TestSOCKS5Connect` |
+| TUNNEL-001 | P2 | 支持本地、远程和 SOCKS5 动态转发。 | done | `internal/infrastructure/tunnel` 实现 Local/Remote/SOCKS5；`TestLocalForwardLifecycleAndIdempotentStop`、`TestRemoteForwardAndManagerClose`、`TestSOCKS5Connect` |
 | TUNNEL-002 | P2 | 监听地址非 loopback 时必须警告并显式确认。 | done | `Config.Validate` 返回 `Warning`，`Start` 要求 `ConfirmExposed`；`TestExposedListenerRequiresConfirmation` |
 | TUNNEL-003 | P2 | 关联会话关闭或应用退出时必须停止监听并关闭转发连接。 | done | `closeTab`/退出路径停止 tunnel manager；`TestStopClosesActiveForwardConnections`、`TestContextCancellationStopsTunnel` |
 | TUNNEL-004 | P2 | 必须校验端口、目标地址和监听地址。 | done | `TestConfigValidate`、`TestStartFailureIsVisibleAndStopIsIdempotent` |
-| TUNNEL-005 | P2 | 必须展示隧道状态、错误和幂等停止操作。 | done | `tunnelPanel` 状态/错误/停止；`TestManagerRejectsRunnerAndClosed`、`TestStartFailureIsVisibleAndStopIsIdempotent` |
+| TUNNEL-005 | P2 | 必须展示隧道状态、错误和幂等停止操作。 | done | 总览“隧道配置”页与会话右侧端口转发页签均以带列头的列表展示运行中隧道、已保存配置和错误状态，行内提供显式“停止”及“全部停止”；`TestManagerRejectsRunnerAndClosed`、`TestStartFailureIsVisibleAndStopIsIdempotent`、`TestTunnelConfigPageListsRunningTunnelsAndStopsThem`、`TestTunnelSessionStartsStopsAndConfirmsExposedProfiles` |
+| TUNNEL-006 | P2 | 总览必须提供隧道配置管理页，以左侧列表和右侧编辑面板完成新建、编辑、复制、删除与搜索；配置持久化到 bbolt `tunnels` bucket，窄窗口改为上下布局且列表不得重叠。 | done | `tunnelConfigPage` + `TunnelProfileService` + bbolt `tunnels`；`TestTunnelProfileServiceCRUDAndValidation`、`TestTunnelConfigNavigationAndCRUD`、`TestTunnelConfigListAvoidsOverlapAndStacksWhenNarrow` |
+| TUNNEL-007 | P2 | 会话页的文件管理与端口转发必须共享右侧 dock 页签；运行中的转发按窗格会话隔离并绑定当前 SSH transport，传输断开或重建时必须关闭旧监听并刷新状态，首版本不随连接自动启动。 | done | `sessionDockMode`/`tunnelDockOpen`、`ConnectionManager` 按连接缓存稳定 transport 身份、`tunnel.Adapter` 缓存包装对象、`TunnelService` transport 校验；`TestTunnelServicePerTunnelStopAndTransportInvalidation`、`TestTunnelSessionDockSharesRightPaneWithFiles`、`TestTunnelDockClearsSnapshotsAndDisablesStartAfterDisconnect` |
+| TUNNEL-008 | P2 | 删除主机前必须提示将删除的隧道配置数量，确认后在同一存储事务中级联删除该主机隧道配置。 | done | `deleteHostDialog` 响应式提示 + bbolt `RemoveHost`/`RemoveHosts` 级联；`TestTunnelProfilesCRUDOrderAndHostCleanup`、`TestTunnelDeleteHostConfirmationIncludesAndCascadesProfiles` |
+| TUNNEL-009 | P2 | 同一会话内重复启动相同配置或占用相同监听地址必须失败并保留已运行隧道；刷新快照不得把真实连接误判为失效。 | done | `TunnelService.rejectDuplicateTunnel`、稳定 transport 身份；`TestAdapterCachesStableTransportIdentity`、`TestConnectionManagerStabilizesTransportIdentityAcrossTunnelRefreshes`、`TestTunnelServiceRealForwardSelfCheck`、`TestTunnelSessionStartsStopsAndConfirmsExposedProfiles` |
 
 ### 4.3 批量执行（界面入口已移除）
 
@@ -394,7 +379,7 @@ idle
 
 | ID | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|
-| SERIAL-001 | P2 | 打开串口时必须校验设备、波特率、数据位、校验位、停止位并独占。 | n/a | 当前版本不提供串口 UI；`internal/serial` 保留校验、flock、`TIOCEXCL` 和 Linux PTY 测试，后续恢复入口时纳入验收 |
+| SERIAL-001 | P2 | 打开串口时必须校验设备、波特率、数据位、校验位、停止位并独占。 | n/a | 当前版本不提供串口 UI；`internal/infrastructure/serial` 保留校验、flock、`TIOCEXCL` 和 Linux PTY 测试，后续恢复入口时纳入验收 |
 | SERIAL-002 | P2 | 关闭串口时必须释放设备锁和读协程。 | n/a | 当前版本不提供串口 UI；内部库保留 `TestCloseStopsReadLoopAndIsIdempotent`、`TestConcurrentCloseIsIdempotent` |
 | LOCAL-001 | P2 | 本地 Shell 必须使用独立进程组，关闭时终止整个进程组。 | done | `TestStartUsesIndependentProcessGroup`、`TestCloseTerminatesEntireProcessGroup`、`TestCloseEscalatesToSIGKILL` |
 | LOCAL-002 | P2 | 本地 Shell 必须直接复用会话标签通过 MyGo 原生终端和真实 PTY 启动 `$SHELL`，不弹框、不要求二次启动，并支持输入输出。 | done | `openLocalShellTab` 直接创建终端标签并启动 `startLocalShell`；`TestLocalShellButtonOpensTerminalTabDirectly`、`TestLocalShellRunsInNativePTYFromTab` 验证无弹框、标签内渲染和真实 PTY 输入输出 |
@@ -415,7 +400,7 @@ idle
 | SEC-004 | P0 | OSC 52 读剪贴板必须默认拒绝或询问。 | done | `Settings.OSC52Read` 默认 `deny`；`ask` 弹确认；`TestOptionsMapSafeDefaults`、`clipboardDialog` |
 | SEC-005 | P0 | 打开外部链接/文件必须限制 scheme 和路径，不得执行终端输出。 | done | `security.HTTPURL` + `LocalPath`；`TestHTTPURL`、`TestLocalPath`、`TestOpenLinkRejectsUnsafeSchemes` |
 | SEC-006 | P0 | 启动时必须检查数据目录、配置和 known_hosts 权限，过宽权限修正或拒绝。 | done | store/known_hosts `EnsurePrivateFile`；`TestOpenNormalizesSettingsAndFixesMode`、`TestListAndRemoveHost` |
-| SEC-007 | P1 | 保存秘密时优先系统钥匙串；不可用时明确提示降级，不得静默写明文。 | done | `secretstore` + `saveSecretToKeyring`；不可用时提示仅内存；`TestUnavailableNeverWritesFallback` |
+| SEC-007 | P1 | 保存秘密时优先系统钥匙串；不可用时明确提示降级，不得静默写明文。 | partial | 当前按用户要求过渡为 bbolt 独立 `credentials` bucket 明文凭据并保留钥匙串读取/回填；后续安全阶段恢复“仅钥匙串/加密存储”策略 |
 | SEC-008 | P1 | 查看私钥或敏感设置时必须默认掩码，并提供显式显示。 | done | 密钥管理页只展示路径与公钥指纹，不展示私钥内容；`TestKeyVaultRevealIsExplicitAndClearsOnHide`、`TestReadBoundedFileRejectsNonRegularAndOversize` |
 
 ### 5.2 性能与可靠性
@@ -427,9 +412,9 @@ idle
 | PERF-003 | P0 | 终端持续输出时 UI 不得长时间阻塞。 | done | `TestTenMiBurstOutputDoesNotBlockInputP95`：10 MiB 持续输出下输入延迟 P95 <= 50ms |
 | PERF-004 | P0 | 标签切换必须保留内容和滚动位置，P95 不超过 50 ms。 | done | `TestSelectTabP95Under50msWithTwentyTabs`、`BenchmarkSelectTab20Tabs`；终端对象按标签保留 |
 | PERF-005 | P0 | 空闲连接不得因轮询持续占用 CPU。 | done | `TestKeepaliveDoesNotPollBeforeTick`、`TestKeepaliveSendsOneRequestPerTick`、`TestKeepaliveIdleConnectionUsesNegligibleCPU`；5 分钟空闲采样通过，无忙轮询 |
-| REL-001 | P0 | 配置、known_hosts 或导入文件损坏时必须显示可恢复错误，不得 panic 或静默重置。 | done | 损坏 JSON 单测 + 启动错误对话框 |
+| REL-001 | P0 | 配置、known_hosts 或导入文件损坏时必须显示可恢复错误，不得 panic 或静默重置。 | done | `ErrCorrupt`/损坏 bbolt/损坏值/缺失 bucket 测试 + 启动错误对话框 |
 | REL-002 | P0 | 连接、关闭、窗口退出并发时必须状态一致且操作幂等。 | done | `-race` + `sync.Once` + attempt 所有权检查 |
-| REL-003 | P1 | 崩溃后重启不得因半写入配置无法启动。 | done | 临时文件 + rename |
+| REL-003 | P1 | 崩溃后重启不得因半写入配置无法启动。 | done | bbolt 单事务提交与回滚；`TestFailedSettingsSaveKeepsPreviousGroups`、`TestFailedSessionAndMacroSavesKeepPreviousData` |
 
 ### 5.3 可访问性与交互一致性
 
@@ -457,7 +442,7 @@ idle
 | BUILD-006 | P1 | 动态库版本或 ABI 不匹配时必须在加载阶段失败并给出明确错误。 | done | `TestTerminalLoadRejectsWrongABILibrary` 以子进程注入无符号 ELF，`terminal.Load()` 明确拒绝；`TestTerminalUnavailableMessageHasRebuildHint` 验证重建提示 |
 | BUILD-007 | P1 | CI 必须运行 `go vet`、单测、race、构建和至少一组真实 SSH 集成测试。 | partial | `.github/workflows/ci.yml` 已运行模块整洁性、格式、vet、单测、race、构建、六端 `go tool mygo` 打包、发布校验和及真实 sshd fixture；`scripts/ci-local.sh` 可本机一键复现 Linux 门禁；尚无远程 CI 全绿记录 |
 | BUILD-008 | P2 | 发布产物必须提供 SHA-256 和依赖清单。 | done | `scripts/release-manifest.sh` 生成平台 `SHA256SUMS` 与 `release-manifest.json`；各平台 job 生成 `-SHA256SUMS`；`release.yml` 发布 job 生成聚合 `SHA256SUMS` 并通过 `sha256sum -c` 校验 |
-| BUILD-009 | P1 | GitHub Actions 必须同时构建 Linux、Windows、macOS 的 `amd64` 与 `arm64` 六端产物，并在 `v*` 标签发布时生成聚合校验和与 GitHub Release。 | done | `.github/workflows/ci.yml` 六端原生/交叉构建矩阵并上传 artifact；`.github/workflows/release.yml` 标签构建、聚合 `SHA256SUMS`、build provenance attestation 与 GitHub Release；`scripts/ci/resolve-version.sh` 统一版本；Windows/macOS 编译由 `internal/localshell/process_*.go` 与 `internal/security/owner_*.go` 平台隔离支撑 |
+| BUILD-009 | P1 | GitHub Actions 必须同时构建 Linux、Windows、macOS 的 `amd64` 与 `arm64` 六端产物，并在 `v*` 标签发布时生成聚合校验和与 GitHub Release。 | done | `.github/workflows/ci.yml` 六端原生/交叉构建矩阵并上传 artifact；`.github/workflows/release.yml` 标签构建、聚合 `SHA256SUMS`、build provenance attestation 与 GitHub Release；`scripts/ci/resolve-version.sh` 统一版本；Windows/macOS 编译由 `internal/infrastructure/localshell/process_*.go` 与 `internal/infrastructure/fileperm/owner_*.go` 平台隔离支撑 |
 
 ---
 
@@ -468,37 +453,40 @@ idle
 | 实体 | 当前字段 |
 |---|---|
 | `Host` | `ID`、`GroupID`、`Name`、`Addr`、`Port`、`User`、`Auth`、`IdentityID`、`KeyPath`、`Startup`、`Tags`、`Notes`、`Environment`、`Project`、`LastConnectedAt`、`Sort`、`ProxyJump`、`AgentForwarding`、`CreatedAt`、`UpdatedAt` |
-| `Group` | `ID`、`Name`、`Sort`、`Expanded` |
+| `Group` | `ID`、`Name`、`Sort`、`Expanded`、`IsDefault` |
 | `Identity` | `ID`、`Name`、`Path`、`PublicKey`、`CreatedAt` |
-| `Settings` | `Dark`、`SideWidth`、`Collapsed`、`Nav`、`FontFamily`、`FontSize`、`Scrollback`、`KeepaliveSecs`、`Reconnect`、`ConnectSecs`、`CursorStyle`、`CursorBlink`、`PaddingX/Y`、`CopyOnSelect`、`OSC52Write/Read`、`ConfirmCloseAll`、`ReconnectMax/BaseSecs`、`KeepaliveFails`、`AgentForwarding`、`HistoryEnabled`、`ReduceMotion` |
+| `Settings` | `ThemePreset`、`Dark`、`SideWidth`、`FilePanelWidth`、`Collapsed`、`Nav`、`FontFamily`、`FontSize`、`Scrollback`、`KeepaliveSecs`、`Reconnect`、`ConnectSecs`、`CursorStyle`、`CursorBlink`、`PaddingX/Y`、`CopyOnSelect`、`RightClickAction`、`TerminalConfigVersion`、`OSC52Write/Read`、`ConfirmCloseAll`、`ReconnectMax/BaseSecs`、`KeepaliveFails`、`AgentForwarding`、`HistoryEnabled`、`ReduceMotion`、`Shortcuts`、`Transfer` |
 | `SessionRecord` | `ID`、`HostID`、`Title`、`Status`、`ExitCode`、`OpenedAt`、`ClosedAt`、`ManualTitle` |
 | `Macro` | `ID`、`Name`、`Command`、`Shortcut`、`Scope`、`Dangerous` |
 | `HistoryEntry` | `ID`、`HostID`、`Command`、`Source`、`At` |
-| `File` | `Version`、`Hosts`、`Groups`、`Keys`、`Settings`、`Sessions`、`ActiveTab`、`Macros`、`History` |
+| `WindowState` | 窗口位置/尺寸、最大化、全屏与 Windows 像素字段 |
 | `known_hosts` | 单独文件，OpenSSH 兼容行格式 |
 
 ### 6.2 存储行为
 
-- 路径：MyGo `PathUserData` 下的 `mterm.json` 和 `known_hosts`；主机校验只读兼容 `~/.ssh/known_hosts`。
-- 目录权限：`0700`；文件权限：`0600`。
-- 写入：`CreateTemp` → `Chmod` → `Write` → `Sync` → `Rename`。
-- 更新：在内存副本上执行修改，写盘失败时回滚内存状态。
-- 损坏 JSON：返回错误并显示启动错误对话框，不静默覆盖。
-- 设置：`SideWidth`、`Nav`、`FontSize`、`Scrollback`、`KeepaliveSecs`、`ConnectSecs` 越界时回退默认值。
-- 秘密：密码和口令优先写入系统钥匙串；不可用时仅存在进程内存，重启后丢失，绝不写入普通配置文件。
+- 路径：MyGo `PathUserData` 下的 `mterm.db` 和 `known_hosts`；主机校验只读兼容 `~/.ssh/known_hosts`。
+- 目录权限：`0700`；数据库和敏感文件权限：`0600`。
+- 写入：bbolt 单写事务原子提交，失败整体回滚；历史追加与 10000 条裁剪同事务。
+- 读取：短生命周期读事务返回独立领域值，不暴露 bbolt 字节切片。
+- 损坏/非法 schema/未来版本：返回 typed error 并显示启动错误对话框，不静默重置。
+- 设置：按 `ui/terminal/connection/security/transfer/shortcuts` 分组存储并在读取时归一化；越界值回退默认值并记录 warning。
+- 窗口状态：`window_state` bucket 通过 `mygo.WindowStateStore` 读写，保留像素字段。
+- 秘密：密码和口令保存在独立 `credentials` bucket（过渡明文）；内存 → bbolt → 系统钥匙串读取；认证失败和删除主机清理凭据。
+- 隧道配置：持久化定义保存在 `tunnels` bucket（schema version 2）；运行时监听器与状态只存内存，删除主机同事务级联删除其配置。
+- 分组默认标记：首次初始化预置 ID `default`、名称“默认分组”的初始分组（已有自定义默认时不覆盖其选择），并通过 `meta/default_group_seeded` 记录只预置一次；`Group.IsDefault` 持久化在 `groups` JSON 中，同一时刻最多一个当前默认分组；只有当前默认分组拒绝删除，切换默认后原“默认分组”可按普通分组删除且重启不会复活；连同会话删除分组时在同一事务内级联删除会话、凭据与隧道配置。
 
 ### 6.3 存储 EARS
 
 | ID | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|
 | STORE-001 | P0 | 系统必须通过 MyGo 应用数据目录保存配置，不得写入安装目录。 | done | 路径审查 |
-| STORE-002 | P0 | 跨实体操作必须原子提交，失败时整体回滚。 | done | `Update` 写盘失败回滚单测 |
-| STORE-003 | P0 | 数据文件只能保存秘密引用，不得保存明文密码、私钥或口令。 | done | 模型和保存路径审查 |
-| STORE-004 | P0 | 数据文件和 known_hosts 必须 `0600`，目录 `0700`。 | done | 文件断言 |
-| STORE-005 | P0 | schema 不兼容时必须保留旧数据并提供恢复路径，不得自动清空。 | done | v1 迁移备份、未来版本拒绝；`TestOpenMigratesV1AndKeepsBackup`、`TestOpenRejectsFutureSchemaWithoutTouchingFile` |
-| STORE-006 | P1 | 版本化导入导出必须校验格式、限制大小，失败时保持当前数据不变。 | done | `TestExportImportAndNoSecrets`、`TestImportFailureKeepsData`；格式/版本/大小/ID 校验 |
-| STORE-007 | P1 | 数据库/配置文件损坏时必须只读诊断或恢复备份，不得直接覆盖。 | done | `TestCorruptFileIsError`、`TestBackupAndRestore`；设置页备份入口 |
-| STORE-008 | P1 | 历史和日志必须有体积上限。 | done | 历史 2000 条；普通诊断日志写入 `logx.Writer`，1 MiB × 3 轮转；`TestRotatesAndBounds` |
+| STORE-002 | P0 | 跨实体操作必须原子提交，失败时整体回滚。 | done | bbolt 单事务；`TestHostsGroupsCredentialsAndOrdering`、`TestApplyImportUpsertsAndPreservesUnrelatedRecords`、`TestTunnelProfilesCRUDOrderAndHostCleanup`、`TestFailedSettingsSaveKeepsPreviousGroups` |
+| STORE-003 | P0 | 数据文件只能保存秘密引用，不得保存明文密码、私钥或口令。 | partial | 当前过渡方案按用户要求允许独立 `credentials` bucket 明文保存主机密码/口令；私钥内容不进入 bbolt；后续安全阶段移除明文存储 |
+| STORE-004 | P0 | 数据文件和 known_hosts 必须 `0600`，目录 `0700`。 | done | `TestOpenCreatesPrivateDatabaseAndBuckets`、known_hosts 权限测试 |
+| STORE-005 | P0 | schema 不兼容时必须保留旧数据并拒绝启动，不得自动清空。 | done | `TestFutureSchemaRejectedWithoutModification`、`TestInvalidSchemaVersionRejectedWithoutModification`、`TestSchemaVersionZeroMigrates` |
+| STORE-006 | P1 | 保留的 OpenSSH config/CSV 导入必须经应用服务校验并原子提交，失败不留下半写入数据。 | done | `ImportService` + `ApplyImport` 单事务；`TestImportServices`、`TestApplySessionCSVImportDuplicatePolicies` |
+| STORE-007 | P1 | 数据库/配置值损坏时必须返回可诊断错误，不得直接覆盖。 | done | `TestCorruptDatabaseAndValueErrors`、`TestMissingBucketReturnsCorruptError` |
+| STORE-008 | P1 | 历史和日志必须有体积上限。 | done | 历史 10000 条同事务裁剪；诊断日志写入 `logx.Writer`，1 MiB × 3 轮转；`TestHistoryLimitOrderingAndSearch`、`TestRotatesAndBounds` |
 
 ---
 
@@ -558,12 +546,12 @@ mygo build -platform linux/amd64
 
 ### 阶段 A：工程骨架
 
-- [x] A1. 拆出 `internal/model`、`internal/store`、`internal/hostkey`、`internal/sshx`。
-- [x] A2. 采用原子 JSON 存储，建立主机、分组、设置和版本字段。
+- [x] A1. 建立 `internal/domain`、`internal/application`、`internal/infrastructure`、`internal/presentation` 分层。
+- [x] A2. 采用 bbolt `mterm.db`，建立 bucket、事务、schema 与窗口状态存储。
 - [x] A3. 建立应用数据目录、文件权限和启动错误边界。
 - [x] A4. 移除硬编码主机、本地伪 SSH、伪造在线状态和伪造延迟。
 - [x] A5. 建立每标签连接尝试、取消 context 和幂等关闭路径。
-- [x] A6. 完成职责拆分评估；核心域已拆到 `internal/*`，UI 组合根按 ADR-009 保留 `main.go`。
+- [x] A6. 完成 UI 与 composition root 拆分；`cmd/mterm/main.go` 作为唯一装配入口。
 
 ### 阶段 B：真实 SSH 终端
 
@@ -587,15 +575,15 @@ mygo build -platform linux/amd64
 - [x] C4. 最近连接时间、真实密钥数、总览事件；密钥数取自密钥库，最近连接按 `LastConnectedAt` 排序。
 - [x] C5. 宏 CRUD、高危确认；命令历史存储、提交命令捕获与搜索。
 - [x] C6. 完整设置页和敏感输入脱敏。
-- [x] C7. 备份、JSON 导入导出和 schema 升级测试。
+- [x] C7. bbolt schema 迁移、损坏/未来版本拒绝、事务回滚与旧 JSON 忽略测试；导出/备份已移除。
 
 ### 阶段 D：高级能力
 
 - [x] D1. SFTP 文件浏览与传输；真实 subsystem fixture 覆盖打开、列目录、上传和下载。
-- [x] D2. 本地/远程/SOCKS5 隧道。
+- [x] D2. 本地/远程/SOCKS5 隧道；总览隧道配置持久化、会话共享 dock 与会话关闭/主机删除清理已闭环。
 - [x] D3. 已移除多主机批量执行 UI；宏仅通过侧栏向当前终端发送命令。
 - [x] D4. 分屏和本地 Shell；串口 UI 当前暂缓，独立内部库暂时保留。
-- [x] D5. amd64 发布校验和与依赖清单；arm64 构建未纳入本轮验收。
+- [x] D5. amd64 发布校验和与依赖清单；CI 六端构建矩阵覆盖 Linux/Windows/macOS 的 amd64/arm64。
 
 ---
 
@@ -603,8 +591,8 @@ mygo build -platform linux/amd64
 
 ### 9.1 已定决策
 
-1. **持久化**：第一版使用版本化 JSON；用临时文件 + rename 获得单文件原子性。
-2. **秘密**：密码和私钥口令优先写入系统钥匙串；钥匙串不可用时仅保留进程内存并明确提示，绝不静默写入普通配置文件。
+1. **持久化**：使用 bbolt 单库 `mterm.db`；按 bucket 分组、单事务原子提交，不兼容旧 JSON，不提供导出/备份。
+2. **秘密**：当前过渡阶段按用户要求将主机密码/私钥口令保存在独立 `credentials` bucket，并保留系统钥匙串读取/回填；后续安全阶段必须迁移到加密存储或系统钥匙串。
 3. **主机密钥**：mterm 默认读写应用私有 `known_hosts`，并只读兼容 `~/.ssh/known_hosts`；合并校验已知记录，新增信任只写入私有文件，既便于隔离和清理，也能复用系统已有信任。
 4. **认证范围**：第一版覆盖密码、私钥、OpenSSH 用户证书、ssh-agent、keyboard-interactive 和 ProxyJump；FIDO2 真机验收见 `CRED-011`。
 5. **高级能力**：SFTP、隧道、本地 Shell 和标签内左右分屏均已实现；串口 UI 当前暂缓；宏仅作为终端页左侧快捷侧栏，不提供批量执行 UI。

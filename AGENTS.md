@@ -6,7 +6,7 @@
 
 MyGo 中 `s.NoWrap(true)` 会覆盖 `s.SingleLine(true)`：文字既不省略也不裁剪，会直接画到相邻列上，造成列表数据重叠。该问题已在会话树、会话管理、已信任主机、命令历史、密钥卡片、隧道快照、导入预览和文件管理等处统一修复。
 
-禁止通过修改 `third_party/mygo` 绕过框架行为；统一在应用层通过 `ui_list.go` 的 helper 解决。
+禁止通过修改 `third_party/mygo` 绕过框架行为；统一通过 `internal/presentation/components/list.go` 的 helper 解决，`internal/presentation/app/ui_list.go` 仅提供包内别名。
 
 ### 强制规则
 
@@ -37,8 +37,9 @@ MyGo 中 `s.NoWrap(true)` 会覆盖 `s.SingleLine(true)`：文字既不省略也
 ### 检查命令
 
 ```sh
-go test . -run 'TestList|TestFilePanel|TestSessionManagement|TestTrustedHosts|TestHistoryLong|TestSidebarLong' -count=1
+go test ./internal/presentation/app -run 'TestList|TestFilePanel|TestSessionManagement|TestTrustedHosts|TestHistoryLong|TestSidebarLong' -count=1
 go test ./... -count=1
+sh scripts/check-architecture.sh
 go vet ./...
 go build ./...
 ```
@@ -50,3 +51,35 @@ go build ./...
 - 平台专属 Go 代码必须用 build tags 隔离，参考 `internal/localshell/process_*.go`、`internal/security/owner_*.go`；涉及平台代码时至少运行对应 `GOOS/GOARCH` 的 `go build ./...`。
 - 版本号统一由 `scripts/ci/resolve-version.sh` 解析：tag 构建去掉前缀 `v`，普通构建读取 `mygo.json`。
 - 版本的发布产物命名：Linux `.tar.gz`/`.deb`/`.rpm`；Windows `-setup.exe` 与 `-portable.zip`；macOS `.dmg` 与 `.app.zip`；每个平台附 `-SHA256SUMS`，发布 job 再生成聚合校验和与 provenance attestation。
+
+## 分层与依赖方向（全工程强制）
+
+```text
+presentation -> application -> domain
+infrastructure -> application/domain ports
+cmd/mterm -> presentation + infrastructure + application（唯一 composition root）
+```
+
+- `internal/domain` 只含纯 Go 模型和规则；禁止依赖 MyGo UI、bbolt、SSH/SFTP 适配器或基础设施包。
+- `internal/application` 只定义用例和端口；禁止依赖 bbolt、MyGo UI、具体 SSH/SFTP 或 presentation。
+- `internal/presentation` 只通过 application 服务和端口访问能力；禁止导入 bbolt、旧 `internal/store` 或具体 SSH/SFTP 实现。
+- `internal/infrastructure` 实现 application 端口，不得反向依赖 presentation。
+- 只有 `internal/infrastructure/store/bbolt` 可以直接导入 `go.etcd.io/bbolt`。
+- 架构边界由 `sh scripts/check-architecture.sh` 检查，并接入 `scripts/ci-local.sh` 与 `.github/workflows/ci.yml`。
+
+## 存储与凭据（bbolt）
+
+- 唯一结构化存储为 `<UserData>/mterm.db`（bbolt，目录 `0700`、文件 `0600`）；不读取、不迁移、不兼容旧 `mterm.json`、`history.json`、`window-state.json`。
+- 不做资产导出、导入、配置备份或恢复；OpenSSH config 与 CSV 会话导入仍保留，但只写入 bbolt。
+- bucket 包括 `meta`、`hosts`、`groups`、`identities`、`identity_paths`、`sessions`、`macros`、`history`、`credentials`、`settings`、`window_state`、`tunnels`；当前 `SchemaVersion = 2`，详见 [`docs/storage-bbolt.md`](docs/storage-bbolt.md)。
+- 隧道配置按主机保存在 `tunnels` bucket，运行时监听与状态只存内存；删除主机必须同事务级联删除其隧道配置，并在确认框提示数量。
+- 设置按 `ui/terminal/connection/security/transfer/shortcuts` 六个逻辑分组存为 JSON key；窗口状态通过 `mygo.WindowStateStore` 写入 `window_state`，退出时由 composition root 在 MyGo 返回后关闭 DB。
+- 命令历史上限 `10000` 条，追加与裁剪在同一写事务内；`known_hosts`、私钥文件、`mterm.log`、`session-running` 继续独立于 bbolt。
+- 当前阶段按用户要求允许将主机密码/私钥口令明文保存在独立 `credentials` bucket（键为 `hostID#password` / `hostID#passphrase`）；后续安全加固必须迁移到加密存储或系统钥匙串。
+- 凭据读取顺序为内存 → bbolt `credentials` → 系统钥匙串（钥匙串命中时回填 bbolt）；主机表单、密码提示、CSV 导入均统一走 `CredentialService`。
+- 删除主机在同一 bbolt 事务中清理 `hostID#` 凭据；认证失败必须清除错误凭据与内存缓存；复制主机同步复制本地凭据。
+- bbolt 删除数据后不会自动缩小文件；需要空间回收时按 [`docs/storage-bbolt.md`](docs/storage-bbolt.md) 的重建/压缩维护策略处理。
+
+## 重构状态
+
+- 分层与 bbolt 存储重写已按 [`docs/ears-storage-refactor.md`](docs/ears-storage-refactor.md) 完成（38/38），验证记录见该清单与 [`docs/regression-matrix.md`](docs/regression-matrix.md)。

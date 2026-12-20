@@ -1058,6 +1058,14 @@ func (t *Terminal) SetCopyOnSelect(c CopyOnSelect) {
 	t.mu.Unlock()
 }
 
+// SetRightClick changes what a secondary click does, as Options.RightClick,
+// as when the user changes a setting.
+func (t *Terminal) SetRightClick(a RightClickAction) {
+	t.mu.Lock()
+	t.opts.RightClick = a
+	t.mu.Unlock()
+}
+
 // SetScrollMultiplier changes how far the wheel and the touchpad scroll,
 // as Options.ScrollMultiplier.
 func (t *Terminal) SetScrollMultiplier(m ScrollMultiplier) {

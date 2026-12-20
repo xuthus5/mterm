@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/egoist/mygo v1.0.0-beta.11
 	github.com/pkg/sftp v1.13.13
+	go.etcd.io/bbolt v1.5.1
 	golang.org/x/crypto v0.57.0
 	golang.org/x/sys v0.48.0
 )
