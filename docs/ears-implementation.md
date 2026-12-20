@@ -442,7 +442,7 @@ idle
 | BUILD-006 | P1 | 动态库版本或 ABI 不匹配时必须在加载阶段失败并给出明确错误。 | done | `TestTerminalLoadRejectsWrongABILibrary` 以子进程注入无符号 ELF，`terminal.Load()` 明确拒绝；`TestTerminalUnavailableMessageHasRebuildHint` 验证重建提示 |
 | BUILD-007 | P1 | CI 必须运行 `go vet`、单测、race、构建和至少一组真实 SSH 集成测试。 | partial | `.github/workflows/ci.yml` 已运行模块整洁性、格式、vet、单测、race、构建、六端 `go tool mygo` 打包、发布校验和及真实 sshd fixture；`scripts/ci-local.sh` 可本机一键复现 Linux 门禁；尚无远程 CI 全绿记录 |
 | BUILD-008 | P2 | 发布产物必须提供 SHA-256 和依赖清单。 | done | `scripts/release-manifest.sh` 生成平台 `SHA256SUMS` 与 `release-manifest.json`；各平台 job 生成 `-SHA256SUMS`；`release.yml` 发布 job 生成聚合 `SHA256SUMS` 并通过 `sha256sum -c` 校验 |
-| BUILD-009 | P1 | GitHub Actions 必须同时构建 Linux、Windows、macOS 的 `amd64` 与 `arm64` 六端产物，并在 `v*` 标签发布时生成聚合校验和与 GitHub Release。 | done | `.github/workflows/ci.yml` 六端原生/交叉构建矩阵并上传 artifact；`.github/workflows/release.yml` 标签构建、聚合 `SHA256SUMS`、build provenance attestation 与 GitHub Release；`scripts/ci/resolve-version.sh` 统一版本；Windows/macOS 编译由 `internal/infrastructure/localshell/process_*.go` 与 `internal/infrastructure/fileperm/owner_*.go` 平台隔离支撑 |
+| BUILD-009 | P1 | GitHub Actions 必须同时构建 Linux、Windows、macOS 的 `amd64` 与 `arm64` 六端产物；`main` 推送生成滚动 nightly prerelease，`v*` 标签发布正式版本并生成聚合校验和与 GitHub Release。 | done | `.github/workflows/ci.yml` 分支/PR 六端构建矩阵；`.github/workflows/nightly.yml` 强制更新 `nightly` 标签并维护单一 prerelease；`.github/workflows/release.yml` 标签构建 draft/finalize 正式发布、聚合 `SHA256SUMS` 与 build provenance attestation；`scripts/ci/resolve-version.sh` 与 `scripts/ci/publish-nightly.sh` 统一版本并发布 nightly；Windows/macOS 编译由 `internal/infrastructure/localshell/process_*.go` 与 `internal/infrastructure/fileperm/owner_*.go` 平台隔离支撑 |
 
 ---
 

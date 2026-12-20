@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   linux:
     name: Linux (${{ matrix.arch }})
@@ -205,6 +209,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -233,11 +239,24 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: upload/*
-      - name: Create GitHub Release
+      - name: Create draft GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: mterm ${{ github.ref_name }}
           generate_release_notes: true
+          draft: true
+          prerelease: false
           files: upload/*
           fail_on_unmatched_files: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          releases="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -s 'add // []')"
+          release_id="$(jq -r --arg tag "${GITHUB_REF_NAME}" \
+            '[.[] | select(.tag_name == $tag)] | sort_by(.created_at // "") | last | .id // empty' <<<"${releases}")"
+          test -n "${release_id}"
+          jq -n '{draft:false, prerelease:false, make_latest:"true"}' |
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" --input - >/dev/null

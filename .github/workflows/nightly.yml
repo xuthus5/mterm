@@ -1,0 +1,254 @@
+name: Nightly
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Resolve nightly version
+        id: version
+        run: |
+          base="$(sh scripts/ci/resolve-version.sh)"
+          echo "version=${base}-nightly.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+      - name: Build and package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          go tool mygo build -platform "linux/${ARCH}" -version "${VERSION}" -o dist
+          src="dist/linux-${ARCH}"
+          sh scripts/release-manifest.sh "${src}" "${VERSION}"
+          mkdir -p artifact
+          cp "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" artifact/
+          deb=$(find "${src}" -maxdepth 1 -type f -name '*.deb' | head -n 1)
+          rpm=$(find "${src}" -maxdepth 1 -type f -name '*.rpm' | head -n 1)
+          test -n "${deb}"
+          test -n "${rpm}"
+          cp "${deb}" "artifact/mterm-${VERSION}-linux-${ARCH}.deb"
+          cp "${rpm}" "artifact/mterm-${VERSION}-linux-${ARCH}.rpm"
+          (
+            cd artifact
+            sha256sum \
+              "mterm-${VERSION}-linux-${ARCH}.tar.gz" \
+              "mterm-${VERSION}-linux-${ARCH}.deb" \
+              "mterm-${VERSION}-linux-${ARCH}.rpm" \
+              > "mterm-${VERSION}-linux-${ARCH}-SHA256SUMS"
+            sha256sum -c "mterm-${VERSION}-linux-${ARCH}-SHA256SUMS"
+          )
+          ls -lh artifact
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mterm-linux-${{ matrix.arch }}
+          path: artifact/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Resolve nightly version
+        id: version
+        shell: bash
+        run: |
+          base="$(sh scripts/ci/resolve-version.sh)"
+          echo "version=${base}-nightly.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+      - name: Build
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go tool mygo build -platform "windows/${env:ARCH}" -version "${env:VERSION}" -o dist
+          if ($LASTEXITCODE -ne 0) { throw "go tool mygo build failed with exit code $LASTEXITCODE" }
+          $src = "dist\windows-${env:ARCH}"
+          $installerName = "mterm-setup-${env:VERSION}-${env:ARCH}.exe"
+          foreach ($name in @('mterm.exe', 'ghostty-vt.dll', $installerName)) {
+            $file = Join-Path $src $name
+            if (-not (Test-Path -LiteralPath $file)) { throw "Missing Windows artifact: $file" }
+          }
+          New-Item -ItemType Directory -Force -Path 'artifact' | Out-Null
+          Copy-Item -LiteralPath (Join-Path $src $installerName) -Destination (Join-Path 'artifact' "mterm-${env:VERSION}-windows-${env:ARCH}-setup.exe")
+          Get-ChildItem -LiteralPath $src | Format-Table Name, Length
+      - name: Create portable archive and checksums
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = "dist\windows-${env:ARCH}"
+          $stage = Join-Path $env:RUNNER_TEMP "mterm-portable-${env:ARCH}"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($name in @('mterm.exe', 'ghostty-vt.dll', 'icon.png', '.mygo-files')) {
+            $source = Join-Path $src $name
+            if (-not (Test-Path -LiteralPath $source)) { throw "Missing Windows artifact: $source" }
+            Copy-Item -LiteralPath $source -Destination $stage
+          }
+          $zip = Join-Path 'artifact' "mterm-${env:VERSION}-windows-${env:ARCH}-portable.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $stage, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false
+          )
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zip).Path)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            foreach ($expected in @('mterm.exe', 'ghostty-vt.dll', 'icon.png', '.mygo-files')) {
+              if ($entries -notcontains $expected) { throw "Portable archive is missing $expected" }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+          $checksumFile = Join-Path 'artifact' "mterm-${env:VERSION}-windows-${env:ARCH}-SHA256SUMS"
+          $lines = Get-ChildItem 'artifact' -File |
+            Where-Object { $_.Name -ne (Split-Path -Leaf $checksumFile) } |
+            Sort-Object Name |
+            ForEach-Object {
+              $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($_.Name)"
+            }
+          Set-Content -LiteralPath $checksumFile -Value $lines -Encoding ascii
+          Get-Content -LiteralPath $checksumFile
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mterm-windows-${{ matrix.arch }}
+          path: artifact/*
+          if-no-files-found: error
+
+  darwin:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Resolve nightly version
+        id: version
+        run: |
+          base="$(sh scripts/ci/resolve-version.sh)"
+          echo "version=${base}-nightly.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+      - name: Build and package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          go tool mygo build -platform "darwin/${ARCH}" -version "${VERSION}" -o dist
+          src="dist/darwin-${ARCH}"
+          test -d "${src}/mterm.app"
+          shopt -s nullglob
+          dmgs=("${src}"/*.dmg)
+          shopt -u nullglob
+          test "${#dmgs[@]}" -eq 1
+          mkdir -p artifact
+          cp "${dmgs[0]}" "artifact/mterm-${VERSION}-darwin-${ARCH}.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "${src}/mterm.app" "artifact/mterm-${VERSION}-darwin-${ARCH}.app.zip"
+          (
+            cd artifact
+            shasum -a 256 \
+              "mterm-${VERSION}-darwin-${ARCH}.dmg" \
+              "mterm-${VERSION}-darwin-${ARCH}.app.zip" \
+              > "mterm-${VERSION}-darwin-${ARCH}-SHA256SUMS"
+            shasum -a 256 -c "mterm-${VERSION}-darwin-${ARCH}-SHA256SUMS"
+          )
+          ls -lh artifact
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mterm-darwin-${{ matrix.arch }}
+          path: artifact/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish nightly release
+    needs: [linux, windows, darwin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: nightly-assets
+      - name: Resolve nightly version
+        id: version
+        run: |
+          base="$(sh scripts/ci/resolve-version.sh)"
+          echo "version=${base}-nightly.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+      - name: Flatten artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          find nightly-assets -type f -exec cp {} upload/ \;
+          test "$(find upload -maxdepth 1 -type f | wc -l)" -gt 0
+          ls -lh upload
+      - name: Generate aggregate checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd upload
+          checksum="mterm-${VERSION}-SHA256SUMS"
+          find . -maxdepth 1 -type f ! -name "${checksum}" -printf '%P\n' |
+            sort | while IFS= read -r file; do sha256sum "${file}"; done > "${checksum}"
+          sha256sum -c "${checksum}"
+          cat "${checksum}"
+      - name: Update nightly tag
+        run: |
+          set -euo pipefail
+          git tag -f nightly "${GITHUB_SHA}"
+          git push origin refs/tags/nightly --force
+      - name: Publish nightly release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci/publish-nightly.sh nightly upload

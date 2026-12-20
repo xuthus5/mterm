@@ -47,9 +47,9 @@ go build ./...
 ## 跨平台构建与 GitHub Actions 约定
 
 - 所有桌面发行构建统一使用 `go tool mygo build -platform <goos>/<goarch> -o dist`；MyGo 不依赖 cgo，但 Windows 安装包（NSIS）与 macOS app/DMG 必须在对应原生 runner 上生成。
-- CI 必须覆盖 `linux|windows|darwin` × `amd64|arm64` 六个组合；工作流为 `.github/workflows/ci.yml`，标签 `v*` 发布由 `.github/workflows/release.yml` 处理。
+- CI 必须覆盖 `linux|windows|darwin` × `amd64|arm64` 六个组合；分支/PR 门禁为 `.github/workflows/ci.yml`，`main` 的滚动预发布由 `.github/workflows/nightly.yml` 处理，标签 `v*` 正式发布由 `.github/workflows/release.yml` 处理。
 - 平台专属 Go 代码必须用 build tags 隔离，参考 `internal/localshell/process_*.go`、`internal/security/owner_*.go`；涉及平台代码时至少运行对应 `GOOS/GOARCH` 的 `go build ./...`。
-- 版本号统一由 `scripts/ci/resolve-version.sh` 解析：tag 构建去掉前缀 `v`，普通构建读取 `mygo.json`。
+- 版本号统一由 `scripts/ci/resolve-version.sh` 解析：tag 构建去掉前缀 `v`，普通构建读取 `mygo.json`；nightly 使用 `<mygo.json 版本>-nightly.<run_number>` 并滚动更新 `nightly` 标签与 prerelease。
 - 版本的发布产物命名：Linux `.tar.gz`/`.deb`/`.rpm`；Windows `-setup.exe` 与 `-portable.zip`；macOS `.dmg` 与 `.app.zip`；每个平台附 `-SHA256SUMS`，发布 job 再生成聚合校验和与 provenance attestation。
 
 ## 分层与依赖方向（全工程强制）
