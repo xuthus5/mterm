@@ -36,8 +36,10 @@ body="$(
 		"${commit}" "${version}" "${commit}" "${workflow_url}"
 )"
 
-release_json="$(gh api "repos/${repository}/releases/tags/${tag}" 2>/dev/null || true)"
-if [[ -z "${release_json}" ]]; then
+releases_json="$(gh api --paginate "repos/${repository}/releases?per_page=100" | jq -s 'add // []')"
+release_id="$(jq -r --arg tag "${tag}" \
+	'[.[] | select(.tag_name == $tag)] | sort_by(.created_at // "") | last | .id // empty' <<<"${releases_json}")"
+if [[ -z "${release_id}" ]]; then
 	echo "Creating nightly release for ${tag}"
 	jq -n \
 		--arg tag "${tag}" \
@@ -55,7 +57,6 @@ if [[ -z "${release_json}" ]]; then
 		}' |
 		gh api --method POST "repos/${repository}/releases" --input - >/dev/null
 else
-	release_id="$(jq -r '.id' <<<"${release_json}")"
 	echo "Updating nightly release ${tag} (${release_id})"
 	gh api --paginate "repos/${repository}/releases/${release_id}/assets?per_page=100" |
 		jq -s 'add // []' |
