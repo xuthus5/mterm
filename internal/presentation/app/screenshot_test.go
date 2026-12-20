@@ -22,6 +22,9 @@ import (
 var updateBaselines = flag.Bool("update-baselines", false, "rewrite docs/baselines screenshots")
 
 func TestCaptureLayoutBaselines(t *testing.T) {
+	if os.Getenv("CI") != "" && os.Getenv("MTERM_SCREENSHOT_BASELINES") == "" {
+		t.Skip("layout screenshot baselines depend on host font rendering; run locally or set MTERM_SCREENSHOT_BASELINES=1")
+	}
 	baselineDir := filepath.Join("..", "..", "..", "docs", "baselines")
 	if err := os.MkdirAll(baselineDir, 0o755); err != nil {
 		t.Fatal(err)

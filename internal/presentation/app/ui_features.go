@@ -59,15 +59,15 @@ func (a *app) groupDialog() {
 					ui.Badge(fmt.Sprintf(uiT004, count)).Style(s.Of(s.FontSize(9), s.Padding(1, 5),
 						s.Background(s.Palette.Background), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)))
 					if !g.IsDefault {
-						a.groupRowActionButton(uiT854, fmt.Sprintf("%s %s", uiT854, g.Name), false, false, func() {
+						a.groupRowActionButton(iconStar, fmt.Sprintf("%s %s", uiT854, g.Name), false, false, func() {
 							a.setDefaultGroup(g.ID)
 						})
 					}
-					a.groupRowActionButton(uiT384, fmt.Sprintf("%s %s", uiT385, g.Name), false, false, func() {
+					a.groupRowActionButton(iconPencil, fmt.Sprintf("%s %s", uiT385, g.Name), false, false, func() {
 						a.groupEditID = g.ID
 						a.groupNewName.Set(g.Name)
 					})
-					a.groupRowActionButton(uiT088, fmt.Sprintf("%s %s", uiT092, g.Name), true,
+					a.groupRowActionButton(iconTrash, fmt.Sprintf("%s %s", uiT092, g.Name), true,
 						g.IsDefault, func() {
 							a.openGroupDeleteDialog(g.ID)
 						})

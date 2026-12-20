@@ -25,7 +25,7 @@ const (
 	sessionCompactMaxWidth = 640
 	sessionGroupLeadWidth  = 20
 	sessionGroupCountWidth = 84
-	sessionGroupActionW    = 188
+	sessionGroupActionW    = 104
 	ungroupedGroupID       = "__loose"
 	ungroupedTreeKey       = "f:" + ungroupedGroupID
 )
@@ -392,31 +392,32 @@ func (a *app) sessionGroupRow(group model.Group, count int, row ui.ListRow) {
 			return
 		}
 		if !group.IsDefault {
-			a.groupRowActionButton(uiT854, fmt.Sprintf("%s %s", uiT854, group.Name), false, false,
+			a.groupRowActionButton(iconStar, fmt.Sprintf("%s %s", uiT854, group.Name), false, false,
 				func() { a.setDefaultGroup(group.ID) })
 		}
-		a.groupRowActionButton(uiT384, fmt.Sprintf("%s %s", uiT385, group.Name), false, false,
+		a.groupRowActionButton(iconPencil, fmt.Sprintf("%s %s", uiT385, group.Name), false, false,
 			func() { a.openGroupRenameDialog(group) })
-		a.groupRowActionButton(uiT088, fmt.Sprintf("%s %s", uiT092, group.Name), true,
+		a.groupRowActionButton(iconTrash, fmt.Sprintf("%s %s", uiT092, group.Name), true,
 			group.IsDefault,
 			func() { a.askDeleteGroup(group) })
 	})
 }
 
-func (a *app) groupRowActionButton(label, accessLabel string, danger, disabled bool, fn func()) {
+func (a *app) groupRowActionButton(icon *ui.SVG, accessLabel string, danger, disabled bool, fn func()) {
 	color := s.Palette.TextMuted
 	if danger && !disabled {
 		color = s.Palette.Danger
 	}
 	attrs := []s.Attr{
-		s.Height(26), s.Padding(0, 8), s.Radius(4), s.Background(s.Transparent), s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border), s.FontSize(10), s.TextColor(color), s.NoShrink(true),
+		s.Width(26), s.Height(26), s.Padding(0), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Transparent), s.BorderWidth(0), s.TextColor(color), s.NoShrink(true),
 		s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
 	}
 	if disabled {
 		attrs = append(attrs, s.Cursor(s.CursorDefault), s.Opacity(0.45))
 	}
-	button := ui.Button(label).Label(accessLabel).Tooltip(accessLabel).Disabled(disabled).Style(s.Of(attrs...))
+	button := ui.Button("").Label(accessLabel).Tooltip(accessLabel).Disabled(disabled).Style(s.Of(attrs...)).
+		Children(func() { ui.Icon(icon).Style(iconStyle(14)) })
 	if disabled {
 		button = button.Tooltip(uiT856)
 	}

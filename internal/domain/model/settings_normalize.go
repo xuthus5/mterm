@@ -1,7 +1,10 @@
 package model
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -189,15 +192,29 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 	return v, warnings
 }
 
-// NewID returns a short unique ID with prefix, such as "h-ab12cd34".
+const idAlphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+var idFallbackCounter atomic.Uint64
+
+// NewID returns a short unique ID with prefix, such as "h-3k9x2m7q8v1a".
 func NewID(prefix string) string {
-	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
-	b := make([]byte, 8)
-	n := time.Now().UnixNano()
-	for i := range b {
-		b[i] = alphabet[(n>>uint(4*i))&35]
+	const mask = uint64(1<<62 - 1)
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return prefix + "-" + encodeID(binary.BigEndian.Uint64(raw[:])&mask)
 	}
-	return prefix + "-" + string(b)
+	n := (uint64(time.Now().UnixNano()) + idFallbackCounter.Add(1)) & mask
+	return prefix + "-" + encodeID(n)
+}
+
+func encodeID(n uint64) string {
+	const base = uint64(len(idAlphabet))
+	var b [12]byte
+	for i := len(b) - 1; i >= 0; i-- {
+		b[i] = idAlphabet[n%base]
+		n /= base
+	}
+	return string(b[:])
 }
 
 // NormalizeAddress trims a host name and strips an accidental scheme.
