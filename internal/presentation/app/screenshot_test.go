@@ -30,16 +30,17 @@ func TestCaptureLayoutBaselines(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		name      string
-		tabs      int
-		collapsed bool
-		dark      bool
-		settings  bool
-		hostForm  bool
-		selected  bool
-		keys      bool
-		trusted   bool
-		sessions  bool
+		name        string
+		tabs        int
+		collapsed   bool
+		dark        bool
+		settings    bool
+		hostForm    bool
+		selected    bool
+		keys        bool
+		trusted     bool
+		sessions    bool
+		settingsTab int
 	}{
 		{name: "empty-dark", dark: true},
 		{name: "empty-light", dark: false},
@@ -51,6 +52,8 @@ func TestCaptureLayoutBaselines(t *testing.T) {
 		{name: "collapsed-light", tabs: 2, collapsed: true, dark: false},
 		{name: "settings-light", dark: false, settings: true},
 		{name: "settings-dark", dark: true, settings: true},
+		{name: "about-light", dark: false, settings: true, settingsTab: settingsAboutTab},
+		{name: "about-dark", dark: true, settings: true, settingsTab: settingsAboutTab},
 		{name: "host-form-light", dark: false, hostForm: true},
 		{name: "host-form-dark", dark: true, hostForm: true},
 		{name: "selected-light", dark: false, selected: true},
@@ -69,6 +72,12 @@ func TestCaptureLayoutBaselines(t *testing.T) {
 			a.collapsed.Set(tc.collapsed)
 			if tc.settings {
 				a.openSettings()
+				if tc.settingsTab != 0 {
+					a.settingsTab.Set(tc.settingsTab)
+				}
+				if tc.settingsTab == settingsAboutTab {
+					a.buildInfo = aboutTestInfo()
+				}
 			}
 			if tc.hostForm {
 				a.openHostForm(nil)

@@ -8,11 +8,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 
 	"mterm/internal/application"
+	"mterm/internal/buildinfo"
 	"mterm/internal/infrastructure/configimport"
 	"mterm/internal/infrastructure/credential"
 	"mterm/internal/infrastructure/fileperm"
@@ -20,6 +22,7 @@ import (
 	keyring "mterm/internal/infrastructure/keyring"
 	"mterm/internal/infrastructure/localshell"
 	"mterm/internal/infrastructure/logx"
+	"mterm/internal/infrastructure/modelapi"
 	"mterm/internal/infrastructure/sessionimport"
 	"mterm/internal/infrastructure/sessionmarker"
 	sftpx "mterm/internal/infrastructure/sftp"
@@ -28,8 +31,16 @@ import (
 	"mterm/internal/infrastructure/terminalx"
 	"mterm/internal/infrastructure/transfer"
 	"mterm/internal/infrastructure/tunnel"
+	"mterm/internal/localipc"
 	presentation "mterm/internal/presentation/app"
+	mcppresentation "mterm/internal/presentation/mcp"
 	"mterm/internal/presentation/theme"
+)
+
+var (
+	version   = "dev"
+	commit    = ""
+	buildDate = ""
 )
 
 func main() {
@@ -50,9 +61,20 @@ func main() {
 }
 
 func buildDependencies() (presentation.Dependencies, func() error, error) {
-	dir, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
-		return presentation.Dependencies{}, nil, fmt.Errorf("定位用户数据目录: %w", err)
+	build := buildinfo.Resolve(buildinfo.Input{
+		Version: version, PackagedVersion: mygo.App.Version(), Commit: commit, BuildDate: buildDate,
+	})
+	mygo.App.SetVersion(build.Version)
+	var dir string
+	var err error
+	if override := strings.TrimSpace(os.Getenv("MTERM_USER_DATA")); override != "" {
+		dir = override
+		mygo.App.SetPath(mygo.PathUserData, override)
+	} else {
+		dir, err = mygo.App.Path(mygo.PathUserData)
+		if err != nil {
+			return presentation.Dependencies{}, nil, fmt.Errorf("定位用户数据目录: %w", err)
+		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return presentation.Dependencies{}, nil, fmt.Errorf("创建数据目录: %w", err)
@@ -70,8 +92,15 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 		logCloser = lw.Close
 		log.SetOutput(lw)
 	}
+	var services *application.Services
 	cleanup := func() error {
 		var closeErr error
+		if services != nil && services.Assistant != nil {
+			services.Assistant.Close()
+		}
+		if services != nil && services.AI != nil {
+			services.AI.Close()
+		}
 		if logCloser != nil {
 			closeErr = errors.Join(closeErr, logCloser())
 		}
@@ -91,25 +120,36 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 		_, _ = fileperm.EnsurePrivateFile(knownPath, true)
 	}
 
-	services := application.NewServices(application.ServicesDeps{
+	sshAdapter := sshx.NewAdapter()
+	services = application.NewServices(application.ServicesDeps{
 		Hosts: st, Groups: st, Identities: st, Settings: st, Sessions: st,
 		History: st, Macros: st, Tunnels: st, Credentials: st,
 		WindowState: store.ModelWindowStateRepository{Store: st}, Imports: st,
-		Keyring:      keyring.New(),
-		KeyFiles:     credential.NewAdapter(),
-		SSH:          sshx.NewAdapter(),
-		SFTP:         sftpx.NewAdapter(),
-		Transfer:     transfer.NewPortAdapter(),
-		Tunnel:       tunnel.NewAdapter(),
-		Shell:        localshell.NewAdapter(),
-		HostKeyStore: hostkey.NewStore(knownPath, knownCompat),
-		SSHConfig:    configimport.NewAdapter(),
-		SessionCSV:   sessionimport.NewAdapter(),
+		Audit:          st,
+		Keyring:        keyring.New(),
+		KeyFiles:       credential.NewAdapter(),
+		SSH:            sshAdapter,
+		RemoteExec:     sshAdapter,
+		AssistantModel: modelapi.NewRouter(),
+		SFTP:           sftpx.NewAdapter(),
+		Transfer:       transfer.NewPortAdapter(),
+		Tunnel:         tunnel.NewAdapter(),
+		Shell:          localshell.NewAdapter(),
+		HostKeyStore:   hostkey.NewStore(knownPath, knownCompat),
+		SSHConfig:      configimport.NewAdapter(),
+		SessionCSV:     sessionimport.NewAdapter(),
 	})
 	if services == nil || services.Connections == nil {
 		_ = cleanup()
 		return presentation.Dependencies{}, nil, errors.New("初始化应用服务失败")
 	}
+	ipcConfigPath := filepath.Join(dir, localipc.DefaultFileName)
+	services.AI.SetIPCConfigPath(ipcConfigPath)
+	mcpRuntime := mcppresentation.New(services.AI,
+		mcppresentation.WithVersion(build.Version),
+		mcppresentation.WithIPCConfigPath(ipcConfigPath),
+	)
+	services.AI.SetMCPServerRuntime(mcpRuntime)
 
 	deps := presentation.Dependencies{
 		Services: services,
@@ -122,6 +162,7 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 			return terminalx.NewCommandCapture(conn, on)
 		},
 		SessionMarker: sessionmarker.New(filepath.Join(dir, sessionmarker.FileName)),
+		BuildInfo:     build,
 	}
 	return deps, cleanup, nil
 }

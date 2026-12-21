@@ -53,8 +53,8 @@ func TestOpenCreatesPrivateDatabaseAndBuckets(t *testing.T) {
 			}
 		}
 		raw := tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))
-		if string(raw) != "2" {
-			t.Fatalf("schema_version = %q, want 2", string(raw))
+		if string(raw) != "3" {
+			t.Fatalf("schema_version = %q, want 3", string(raw))
 		}
 		return nil
 	}); err != nil {
@@ -955,8 +955,8 @@ func TestSchemaVersionZeroMigrates(t *testing.T) {
 	}
 	defer s.Close()
 	if err := s.db.View(func(tx *bolt.Tx) error {
-		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "2" {
-			t.Fatalf("migrated schema = %q, want 2", got)
+		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "3" {
+			t.Fatalf("migrated schema = %q, want 3", got)
 		}
 		return nil
 	}); err != nil {
@@ -964,7 +964,7 @@ func TestSchemaVersionZeroMigrates(t *testing.T) {
 	}
 }
 
-func TestSchemaVersionOneMigratesToTwo(t *testing.T) {
+func TestSchemaVersionOneMigratesToThree(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mterm.db")
 	db, err := bolt.Open(path, 0o600, nil)
 	if err != nil {
@@ -990,11 +990,14 @@ func TestSchemaVersionOneMigratesToTwo(t *testing.T) {
 	}
 	defer s.Close()
 	if err := s.db.View(func(tx *bolt.Tx) error {
-		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "2" {
-			t.Fatalf("migrated schema = %q, want 2", got)
+		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "3" {
+			t.Fatalf("migrated schema = %q, want 3", got)
 		}
 		if tx.Bucket([]byte(bucketTunnels)) == nil {
 			t.Fatal("migration did not create tunnels bucket")
+		}
+		if tx.Bucket([]byte(bucketAudit)) == nil {
+			t.Fatal("migration did not create audit bucket")
 		}
 		return nil
 	}); err != nil {

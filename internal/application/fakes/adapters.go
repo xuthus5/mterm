@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -227,6 +226,9 @@ type Keyring struct {
 	mu            sync.Mutex
 	AvailableFlag bool
 	Values        map[string]string
+	SetErr        error
+	GetErr        error
+	DeleteErr     error
 }
 
 func NewKeyring() *Keyring { return &Keyring{AvailableFlag: true, Values: map[string]string{}} }
@@ -236,12 +238,18 @@ func (k *Keyring) Available() bool { return k != nil && k.AvailableFlag }
 func (k *Keyring) Get(service, account string) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.GetErr != nil {
+		return "", k.GetErr
+	}
 	return k.Values[service+"/"+account], nil
 }
 
 func (k *Keyring) Set(service, account, secret string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.SetErr != nil {
+		return k.SetErr
+	}
 	k.Values[service+"/"+account] = secret
 	return nil
 }
@@ -249,6 +257,9 @@ func (k *Keyring) Set(service, account, secret string) error {
 func (k *Keyring) Delete(service, account string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.DeleteErr != nil {
+		return k.DeleteErr
+	}
 	delete(k.Values, service+"/"+account)
 	return nil
 }
@@ -335,18 +346,20 @@ func (s Shell) DefaultShell() string {
 
 // Terminal is a deterministic application.Terminal fake.
 type Terminal struct {
-	mu         sync.Mutex
-	done       chan struct{}
-	closed     bool
-	exitCode   int
-	Input      []byte
-	Focused    bool
-	Cleared    bool
-	Copied     bool
-	Pasted     string
-	Searched   string
-	DirValue   string
-	CloseCount int
+	mu             sync.Mutex
+	done           chan struct{}
+	closed         bool
+	exitCode       int
+	Input          []byte
+	Focused        bool
+	Cleared        bool
+	Copied         bool
+	Selection      string
+	SelectionCalls int
+	Pasted         string
+	Searched       string
+	DirValue       string
+	CloseCount     int
 }
 
 func NewTerminal() *Terminal { return &Terminal{done: make(chan struct{})} }
@@ -396,6 +409,13 @@ func (t *Terminal) CopySelection() bool {
 	t.mu.Unlock()
 	return true
 }
+func (t *Terminal) SelectionText() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.SelectionCalls++
+	text := t.Selection
+	return text, text != ""
+}
 func (t *Terminal) Paste(text string) {
 	t.mu.Lock()
 	t.Pasted = text
@@ -433,6 +453,3 @@ func (p *TerminalPort) Create(spec application.TerminalSpec) (application.Termin
 	}
 	return result, nil
 }
-
-// Sleep is a helper to avoid unused import warnings in small test files.
-var _ = time.Second

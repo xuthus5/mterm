@@ -60,6 +60,24 @@ func (s *TunnelProfileService) ListForHost(hostID string) ([]model.TunnelProfile
 	return out, nil
 }
 
+// Get returns one saved tunnel profile by ID.
+func (s *TunnelProfileService) Get(id string) (model.TunnelProfile, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return model.TunnelProfile{}, errors.New("隧道配置 ID 为空")
+	}
+	items, err := s.List()
+	if err != nil {
+		return model.TunnelProfile{}, err
+	}
+	for _, item := range items {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return model.TunnelProfile{}, fmt.Errorf("%w: 隧道配置 %s", domain.ErrNotFound, id)
+}
+
 func (s *TunnelProfileService) Save(v model.TunnelProfile) (model.TunnelProfile, error) {
 	if s == nil || s.repo == nil {
 		return model.TunnelProfile{}, errors.New("隧道配置仓储未配置")

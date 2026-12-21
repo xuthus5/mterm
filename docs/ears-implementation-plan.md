@@ -4,6 +4,8 @@
 输入基线：`docs/ears-implementation.md`、`docs/ears-storage-refactor.md`
 范围：Linux/Windows/macOS 桌面应用，MyGo 原生 UI，无 WebView，真实 SSH + 远端 PTY。
 
+AI/MCP 能力设计见 [`ai-mcp-design.md`](ai-mcp-design.md)，实施任务见 [`ears-ai-mcp.md`](ears-ai-mcp.md)。
+
 ## 0. 当前状态
 
 | 范围 | 状态 | 说明 |

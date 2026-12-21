@@ -232,6 +232,7 @@ type Terminal interface {
 	Dir() string
 	ClearScreen() bool
 	CopySelection() bool
+	SelectionText() (string, bool)
 	Paste(text string)
 	Search(text string)
 	SearchNext()

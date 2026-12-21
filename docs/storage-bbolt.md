@@ -24,10 +24,10 @@
 
 ## 2. Schema 与迁移
 
-- 当前 `SchemaVersion = 2`，记录在 `meta/schema_version`。
+- 当前 `SchemaVersion = 3`，记录在 `meta/schema_version`。
 - 打开时先检查版本再创建 bucket：高于当前版本返回 `ErrFutureSchema`，且不修改文件。
 - 非法版本值（非整数、负数或空值）返回 `ErrCorrupt`。
-- 较旧版本通过 `migrateTx` 按升序执行 Go 迁移函数：`0 -> 1` 补齐初始化 bucket，`1 -> 2` 新增 `tunnels` bucket。
+- 较旧版本通过 `migrateTx` 按升序执行 Go 迁移函数：`0 -> 1` 补齐初始化 bucket，`1 -> 2` 新增 `tunnels` bucket，`2 -> 3` 新增 `audit` bucket。
 - bbolt 迁移与旧 JSON 无关；旧 JSON 数据不导入。
 - 缺失 bucket、损坏数据库文件或无法解码的 JSON 值返回 `ErrCorrupt`，不静默重置。
 
@@ -46,8 +46,9 @@
 | `sessions` | 8 字节大端位置 | `model.SessionRecord` JSON |
 | `macros` | 8 字节大端位置 | `model.Macro` JSON |
 | `history` | 8 字节 UnixMilli + 8 字节序号，大端 | `model.HistoryEntry` JSON |
-| `credentials` | `hostID#password` / `hostID#passphrase` | 原始凭据字节（当前明文） |
-| `settings` | `ui` / `terminal` / `connection` / `security` / `transfer` / `shortcuts` | 对应设置分组 JSON |
+| `credentials` | `hostID#password` / `hostID#passphrase`、`mcp#server_token`、`assistant#provider#<id>#api_key` | 原始凭据字节（当前明文） |
+| `settings` | `ui` / `terminal` / `connection` / `security` / `transfer` / `shortcuts` / `mcp` / `ai-assistant` | 对应设置分组 JSON |
+| `audit` | 8 字节大端位置 | `model.AIAuditRecord` JSON（脱敏，保留策略在写入时裁剪） |
 | `window_state` | 窗口 `StateKey` | `mygo.WindowState` JSON（保留 Windows 像素字段） |
 | `tunnels` | `tunnelID` | `model.TunnelProfile` JSON（不含运行态监听与快照） |
 
@@ -61,8 +62,11 @@
 - `security`：OSC 52 写入/读取策略。
 - `transfer`：完整 `TransferSettings` 嵌套结构。
 - `shortcuts`：快捷键覆盖 map。
+- `mcp`：MCP 服务开关、绑定地址/端口、认证、共享安全策略、审批超时和审计配置（不含 Token）。
+- `ai-assistant`：内置助手开关、当前提供商和模型提供商列表（不含 API Key）。
 
 读取在一个读事务中合并默认值并归一化；保存在一个写事务中原子写入全部分组。
+打开数据库时会把旧 `ai` 分组迁移到 `mcp` 与 `ai-assistant` 并删除旧键；重复打开幂等。
 
 ### 3.2 历史记录
 
@@ -79,7 +83,8 @@
 - 读：内存 → `credentials` → 系统钥匙串；钥匙串命中时回填 bbolt。
 - 写/删：主机表单、交互式密码提示、CSV 导入和 SFTP 独立连接统一走
   `CredentialService`。
-- 删除主机：在同一 bbolt 事务中删除该主机所有 `hostID#` 凭据。
+- MCP Token（`mcp#server_token`）与模型提供商 API Key（`assistant#provider#<id>#api_key`）直接写入 `credentials` bucket，不使用系统钥匙串，也不回退。
+- 删除主机：在同一 bbolt 事务中删除该主机所有 `hostID#` 凭据，但跳过上述应用级密钥，避免主机 ID 恰好为 `mcp` 或 `assistant` 时误删。
 - 认证失败：清理错误凭据和会话内存缓存。
 
 后续安全阶段计划在 `CredentialRepository` 端口后替换为加密 codec 或系统钥匙串，

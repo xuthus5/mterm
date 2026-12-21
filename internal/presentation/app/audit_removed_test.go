@@ -29,7 +29,10 @@ func TestAuditLoggingIsRemovedFromUIAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(bytes.ToLower(raw), []byte("audit")) {
-		t.Fatalf("default settings still serialize audit fields: %s", raw)
+	lowered := bytes.ToLower(raw)
+	for _, legacy := range [][]byte{[]byte("auditlog"), []byte("auditpath"), []byte("auditfile")} {
+		if bytes.Contains(lowered, legacy) {
+			t.Fatalf("default settings still serialize legacy shell audit fields: %s", raw)
+		}
 	}
 }

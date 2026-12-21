@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,74 @@ type ConnectionState struct {
 	ExitCode  int
 	Attempt   int
 	RetryWait time.Duration
+}
+
+// SessionSnapshot is a read-only summary used by AI/MCP inventory tools.
+type SessionSnapshot struct {
+	Key       string
+	TabKey    string
+	HostID    string
+	HostLabel string
+	Status    string
+	Error     string
+	LatencyMS int
+	Local     bool
+}
+
+// SessionSnapshots returns a deterministic snapshot of known sessions.
+func (m *ConnectionManager) SessionSnapshots() []SessionSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	seen := map[string]bool{}
+	for key := range m.states {
+		seen[key] = true
+	}
+	for key := range m.attempts {
+		seen[key] = true
+	}
+	for key := range m.conns {
+		seen[key] = true
+	}
+	for key := range m.terms {
+		seen[key] = true
+	}
+	out := make([]SessionSnapshot, 0, len(seen))
+	for key := range seen {
+		state := m.states[key]
+		status := state.Status
+		if status == "" {
+			if m.conns[key] != nil || m.terms[key] != nil {
+				status = "connected"
+			} else if m.attempts[key] != nil {
+				status = "connecting"
+			}
+		}
+		host := m.hostsByKey[key]
+		hostLabel := host.Label()
+		if host.ID == "" {
+			hostLabel = ""
+		}
+		out = append(out, SessionSnapshot{
+			Key: key, TabKey: m.tabKeys[key], HostID: host.ID, HostLabel: hostLabel,
+			Status: status, Error: state.Err, LatencyMS: state.Latency, Local: m.locals[key],
+		})
+	}
+	m.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// HostForKey returns the host currently bound to a pane key.
+func (m *ConnectionManager) HostForKey(key string) (model.Host, bool) {
+	if m == nil {
+		return model.Host{}, false
+	}
+	m.mu.Lock()
+	host, ok := m.hostsByKey[key]
+	m.mu.Unlock()
+	return host, ok
 }
 
 // ConnectionHooks connects the application connection manager to the

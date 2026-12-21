@@ -25,13 +25,14 @@ import (
 )
 
 type appHarness struct {
-	store     *fakes.Store
-	ssh       *fakes.SSH
-	terminals *fakes.TerminalPort
-	keyFiles  *fakes.KeyFiles
-	keyring   *fakes.Keyring
-	hostKeys  *fakes.HostKeyStore
-	main      *testMainQueue
+	store          *fakes.Store
+	ssh            *fakes.SSH
+	terminals      *fakes.TerminalPort
+	keyFiles       *fakes.KeyFiles
+	keyring        *fakes.Keyring
+	hostKeys       *fakes.HostKeyStore
+	assistantModel *fakes.AssistantModel
+	main           *testMainQueue
 }
 
 // testMainQueue simulates MyGo's main-thread dispatch without a native event
@@ -109,8 +110,9 @@ func newHarnessApp(t *testing.T) (*app, *appHarness) {
 	h := &appHarness{
 		store: store, ssh: &fakes.SSH{}, terminals: &fakes.TerminalPort{},
 		keyFiles: fakes.NewKeyFiles(), keyring: fakes.NewKeyring(),
-		hostKeys: &fakes.HostKeyStore{Status: model.HostKeyMatch},
-		main:     mainQueue,
+		hostKeys:       &fakes.HostKeyStore{Status: model.HostKeyMatch},
+		assistantModel: fakes.NewAssistantModel(),
+		main:           mainQueue,
 	}
 	h.ssh.DialFunc = func(ctx context.Context, req application.SSHRequest) (application.SSHConn, error) {
 		<-ctx.Done()
@@ -126,13 +128,18 @@ func newHarnessApp(t *testing.T) (*app, *appHarness) {
 		Hosts: store, Groups: store, Identities: store, Settings: store, Tunnels: store,
 		Sessions: store, History: store, Macros: store, Credentials: store,
 		Imports: store, Keyring: h.keyring, KeyFiles: h.keyFiles,
-		SSH: h.ssh, Terminal: testTerminalPort{}, Shell: fakes.Shell{}, HostKeyStore: h.hostKeys,
-		SSHConfig: testSSHConfigPort{}, SessionCSV: testSessionCSVPort{},
+		Audit: store,
+		SSH:   h.ssh, Terminal: testTerminalPort{}, Shell: fakes.Shell{}, HostKeyStore: h.hostKeys,
+		AssistantModel: h.assistantModel,
+		SSHConfig:      testSSHConfigPort{}, SessionCSV: testSessionCSVPort{},
 		Transfer: infratransfer.NewPortAdapter(),
 	})
 	a.winW.Set(1280)
 	a.winH.Set(800)
 	t.Cleanup(func() {
+		if a.services != nil && a.services.AI != nil {
+			a.services.AI.Close()
+		}
 		if c := a.connections(); c != nil {
 			c.CloseAll()
 			done := make(chan struct{})

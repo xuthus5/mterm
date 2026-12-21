@@ -35,6 +35,7 @@ type testServer struct {
 	shellExitCode int
 	execCommand   string
 	execExitCode  int
+	execHandler   func(ch ssh.Channel, command string, signals <-chan string) int
 }
 
 func newTestServer(t *testing.T) *testServer {
@@ -185,8 +186,36 @@ func (s *testServer) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			s.mu.Lock()
 			s.execCommand = p.Command
 			code := s.execExitCode
+			handler := s.execHandler
 			s.mu.Unlock()
 			_ = req.Reply(true, nil)
+			if handler != nil {
+				signals := make(chan string, 4)
+				done := make(chan int, 1)
+				go func() { done <- handler(ch, p.Command, signals) }()
+				for {
+					select {
+					case code := <-done:
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)}))
+						return
+					case signalReq, ok := <-reqs:
+						if !ok {
+							return
+						}
+						if signalReq.Type != "signal" {
+							_ = signalReq.Reply(false, nil)
+							continue
+						}
+						var payload struct{ Signal string }
+						_ = ssh.Unmarshal(signalReq.Payload, &payload)
+						_ = signalReq.Reply(true, nil)
+						select {
+						case signals <- payload.Signal:
+						default:
+						}
+					}
+				}
+			}
 			_, _ = io.WriteString(ch, "OUT:"+p.Command+"\n")
 			_, _ = io.WriteString(ch.Stderr(), "ERR:"+p.Command+"\n")
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)}))

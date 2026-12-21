@@ -44,6 +44,14 @@ func (s *HostKeyService) Verifier(sessionKey string) HostKeyVerifier {
 	return hostKeyVerifier{service: s, sessionKey: sessionKey}
 }
 
+// StrictVerifier returns a verifier that accepts only an already-trusted
+// exact host key. Unknown and changed keys always fail without prompting or
+// auto-trusting; this is the verifier used by MCP operations in every policy
+// mode, including YOLO.
+func (s *HostKeyService) StrictVerifier(sessionKey string) HostKeyVerifier {
+	return strictHostKeyVerifier{service: s, sessionKey: sessionKey}
+}
+
 func (s *HostKeyService) Verify(ctx context.Context, sessionKey, hostname string, key model.HostKeyMaterial) error {
 	if s == nil || s.store == nil {
 		return errors.New("主机密钥仓储未配置")
@@ -56,10 +64,10 @@ func (s *HostKeyService) Verify(ctx context.Context, sessionKey, hostname string
 	case model.HostKeyMatch:
 		return nil
 	case model.HostKeyChanged:
-		return fmt.Errorf("主机密钥已变化: %s (%s %s)", hostname, key.Type, key.Fingerprint)
+		return fmt.Errorf("%w: %s (%s %s)", ErrHostKeyChanged, hostname, key.Type, key.Fingerprint)
 	case model.HostKeyUnknown:
 		if s.confirmer == nil {
-			return fmt.Errorf("未知主机密钥: %s %s", key.Type, key.Fingerprint)
+			return fmt.Errorf("%w: %s %s", ErrHostKeyUnknown, key.Type, key.Fingerprint)
 		}
 		ok, err := s.confirmer.ConfirmHostKey(ctx, HostKeyPrompt{
 			SessionKey: sessionKey, Host: hostname, Type: key.Type, Fingerprint: key.Fingerprint,
@@ -79,6 +87,32 @@ func (s *HostKeyService) Verify(ctx context.Context, sessionKey, hostname string
 type hostKeyVerifier struct {
 	service    *HostKeyService
 	sessionKey string
+}
+
+type strictHostKeyVerifier struct {
+	service    *HostKeyService
+	sessionKey string
+}
+
+func (v strictHostKeyVerifier) Verify(ctx context.Context, hostname string, key model.HostKeyMaterial) error {
+	if v.service == nil || v.service.store == nil {
+		return errors.New("主机密钥仓储未配置")
+	}
+	status, err := v.service.store.Verify(hostname, key)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case model.HostKeyMatch:
+		return nil
+	case model.HostKeyChanged:
+		return fmt.Errorf("%w: %s (%s %s)", ErrHostKeyChanged, hostname, key.Type, key.Fingerprint)
+	case model.HostKeyUnknown:
+		return fmt.Errorf("%w: %s (%s %s)；请先在 mterm 中手动确认并信任该主机密钥",
+			ErrHostKeyUnknown, hostname, key.Type, key.Fingerprint)
+	default:
+		return fmt.Errorf("未知主机密钥状态 %q", status)
+	}
 }
 
 func (v hostKeyVerifier) Verify(ctx context.Context, hostname string, key model.HostKeyMaterial) error {

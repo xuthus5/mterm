@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mterm/internal/application"
+	"mterm/internal/buildinfo"
 	"mterm/internal/domain/model"
 	"mterm/internal/domain/security"
 	"mterm/internal/domain/sshconfig"
@@ -97,6 +98,9 @@ type app struct {
 	terminalPort           application.TerminalPort
 	commandCapture         func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
 	runOnMain              func(func())
+	buildInfo              buildinfo.Info
+	openURL                func(string)
+	showToast              func(string)
 	sideW                  *ui.Signal[float32]
 	collapsed              *ui.Signal[bool]
 	nav                    *ui.Signal[int] // 0 overview, 1 sessions, 2 macros
@@ -137,6 +141,31 @@ type app struct {
 	settingsWin            settingsWindowHandle
 	newSettingsWin         func(func()) settingsWindowHandle
 	resetOpen              *ui.Signal[bool]
+	aiForm                 *aiSettingsForm
+	assistantForm          *aiAssistantForm
+	assistantStatus        *ui.Signal[application.AssistantStatus]
+	assistantProviderPick  *ui.Signal[string]
+	aiStatus               *ui.Signal[application.AIStatus]
+	aiAuditRecords         *ui.Signal[[]model.AIAuditRecord]
+	aiAuditErr             *ui.Signal[string]
+	aiProviderDeleteOpen   *ui.Signal[bool]
+	aiProviderDeleteID     string
+	aiProviderDeleteName   string
+	aiPending              *ui.Signal[[]application.PendingApproval]
+	aiSelected             *ui.Signal[string]
+	aiCountdown            *ui.Signal[int]
+	aiCountdownArmed       bool
+	aiConfirmOpen          *ui.Signal[bool]
+	aiConfirmKind          string
+	aiConfirmTitle         string
+	aiConfirmMessage       string
+	aiConfirmSettings      model.AISettings
+	aiConfirmOldAuth       string
+	aiConfirmOldPolicy     string
+	aiUnsubs               []func()
+	copyText               func(string)
+	aiDocks                map[string]*aiAssistantState
+	aiDockOpen             map[string]bool
 	quickOpen              *ui.Signal[bool]
 	quickText              *ui.Signal[string]
 	quickErr               *ui.Signal[string]
@@ -288,6 +317,7 @@ const maxOpenTabs = 64
 
 func newApp() *app {
 	a := &app{
+		buildInfo:              buildinfo.Resolve(buildinfo.Input{}),
 		sideW:                  ui.NewSignal[float32](240),
 		collapsed:              ui.NewSignal(false),
 		nav:                    ui.NewSignal(1),
@@ -320,6 +350,18 @@ func newApp() *app {
 		settingsOpen:           ui.NewSignal(false),
 		settingsTab:            ui.NewSignal(0),
 		resetOpen:              ui.NewSignal(false),
+		aiStatus:               ui.NewSignal(application.AIStatus{State: "stopped"}),
+		assistantStatus:        ui.NewSignalFunc(application.AssistantStatus{}, func(a, b application.AssistantStatus) bool { return reflect.DeepEqual(a, b) }),
+		assistantProviderPick:  ui.NewSignal(""),
+		aiAuditRecords:         ui.NewSignalFunc([]model.AIAuditRecord(nil), func(a, b []model.AIAuditRecord) bool { return reflect.DeepEqual(a, b) }),
+		aiAuditErr:             ui.NewSignal(""),
+		aiProviderDeleteOpen:   ui.NewSignal(false),
+		aiPending:              ui.NewSignalFunc([]application.PendingApproval(nil), func(a, b []application.PendingApproval) bool { return reflect.DeepEqual(a, b) }),
+		aiSelected:             ui.NewSignal(""),
+		aiCountdown:            ui.NewSignal(0),
+		aiConfirmOpen:          ui.NewSignal(false),
+		aiDocks:                map[string]*aiAssistantState{},
+		aiDockOpen:             map[string]bool{},
 		quickOpen:              ui.NewSignal(false),
 		quickText:              ui.NewSignal(""),
 		quickErr:               ui.NewSignal(""),
@@ -394,6 +436,8 @@ func newApp() *app {
 		tunnelStartConfirmOpen: ui.NewSignal(false),
 	}
 	a.settingsForm = newSettingsForm()
+	a.aiForm = newAISettingsForm()
+	a.assistantForm = newAIAssistantForm()
 	a.form = &hostForm{
 		open:         ui.NewSignal(false),
 		err:          ui.NewSignal(""),
@@ -922,6 +966,7 @@ func (a *app) closeTab(i int) {
 		delete(a.paneTitles, paneKey)
 		a.stopTunnelsFor(paneKey)
 		a.closeFilePanel(paneKey)
+		a.discardAIAssistantPane(paneKey)
 	}
 	delete(a.transientHosts, tabs[i].key)
 	next := slices.Delete(slices.Clone(tabs), i, i+1)
@@ -1034,6 +1079,7 @@ func (a *app) closePane(key string) {
 		delete(a.paneTitles, key)
 		a.stopTunnelsFor(key)
 		a.closeFilePanel(key)
+		a.discardAIAssistantPane(key)
 		nextKeys := slices.Delete(slices.Clone(keys), found, found+1)
 		tabs := slices.Clone(a.tabs.Peek())
 		tabs[i].panes = nextKeys
@@ -1643,6 +1689,9 @@ func (a *app) sessionToolbar(tab tabItem) {
 			a.topIconButton(iconHistory, uiT112, a.openHistory)
 			a.topIconButton(iconFiles, uiT221, func() { a.openSFTP() })
 			a.topIconButton(iconTunnel, uiT307, func() { a.openTunnel() })
+			if a.aiAssistantEnabled() {
+				a.topIconButton(iconAI, uiT974, a.openAIAssistant)
+			}
 			a.topIconButton(iconSplit, uiT104, a.splitCurrentTab)
 		})
 		ui.Button("").Label(uiT237).Tooltip(uiT237).Style(s.Of(
@@ -1658,6 +1707,9 @@ func (a *app) sessionToolbar(tab tabItem) {
 			m.Item(uiT112).OnClick(a.openHistory)
 			m.Item(uiT021).OnClick(func() { a.openSFTP() })
 			m.Item(uiT307).OnClick(func() { a.openTools("tunnel") })
+			if a.aiAssistantEnabled() {
+				m.Item(uiT974).OnClick(a.openAIAssistant)
+			}
 			m.Separator()
 			m.Item(uiT104).OnClick(a.splitCurrentTab)
 			m.Item(uiT073).OnClick(a.closeCurrentPane)
@@ -1987,6 +2039,7 @@ func (a *app) closeOtherTabs(key string) {
 			delete(a.paneTitles, paneKey)
 			a.stopTunnelsFor(paneKey)
 			a.closeFilePanel(paneKey)
+			a.discardAIAssistantPane(paneKey)
 		}
 	}
 	a.tabs.Set(next)
@@ -3149,6 +3202,7 @@ func (a *app) view(win *mygo.Window) {
 	a.tunnelDeleteDialog()
 	a.tunnelStartConfirmDialog()
 	a.filePanelDialog()
+	a.aiApprovalDialog()
 }
 
 func (a *app) clipboardDialog() {
@@ -3195,6 +3249,7 @@ type Dependencies struct {
 	TerminalPortFactory func(dark func() bool) application.TerminalPort
 	CommandCapture      func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
 	SessionMarker       application.SessionRunMarker
+	BuildInfo           buildinfo.Info
 }
 
 // DependencyFactory builds dependencies once the MyGo runtime is ready.
@@ -3300,6 +3355,13 @@ func Run(factory DependencyFactory) error {
 				}
 			})
 		}
+		win.OnReadyToShow(func() {
+			if a.services != nil && a.services.AI != nil {
+				if err := a.services.AI.AutoStart(context.Background()); err != nil {
+					log.Printf("start MCP server: %v", err)
+				}
+			}
+		})
 		if a.initialHost != "" {
 			a.openInitialHost()
 		}
@@ -3320,6 +3382,12 @@ func Run(factory DependencyFactory) error {
 			_ = a.saveSettings()
 			a.finishSessionRun()
 			a.closeAllFilePanels()
+			if a.services != nil && a.services.Assistant != nil {
+				a.services.Assistant.Close()
+			}
+			if a.services != nil && a.services.AI != nil {
+				a.services.AI.Close()
+			}
 			if a.services != nil && a.services.Tunnels != nil {
 				a.services.Tunnels.CloseAll()
 			}
@@ -3333,6 +3401,9 @@ func Run(factory DependencyFactory) error {
 
 func (a *app) applyDependencies(deps Dependencies) {
 	a.services = deps.Services
+	if deps.BuildInfo != (buildinfo.Info{}) {
+		a.buildInfo = deps.BuildInfo
+	}
 	a.terminalPort = deps.TerminalPort
 	if a.terminalPort == nil && deps.TerminalPortFactory != nil {
 		a.terminalPort = deps.TerminalPortFactory(func() bool { return a.dark.Peek() })
@@ -3355,6 +3426,7 @@ func (a *app) applyDependencies(deps Dependencies) {
 		a.services.Connections.SetPrompter(a)
 		a.services.Connections.SetHooks(a.connectionHooks())
 	}
+	a.bindAIServices()
 }
 
 // initState loads persisted view state after dependencies are attached.

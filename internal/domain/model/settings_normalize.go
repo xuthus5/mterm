@@ -189,6 +189,12 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 		t.SFTPPacketKiB = 32
 	}
 	v.Transfer = t
+	aiSettings, aiWarnings := NormalizeAISettings(v.AI)
+	v.AI = aiSettings
+	warnings = append(warnings, aiWarnings...)
+	assistantSettings, assistantWarnings := NormalizeAssistantSettings(v.Assistant)
+	v.Assistant = assistantSettings
+	warnings = append(warnings, assistantWarnings...)
 	return v, warnings
 }
 

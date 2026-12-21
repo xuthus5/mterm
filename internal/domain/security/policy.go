@@ -68,7 +68,10 @@ func LocalPath(root, rel string) (string, error) {
 
 var (
 	secretAssignment = regexp.MustCompile(`(?i)\b(password|passphrase|token|secret|api[_-]?key|private[_-]?key)\b(\s*[:=]\s*)([^\s,;]+)`)
+	quotedSecret     = regexp.MustCompile(`(?i)("(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key)"\s*:\s*)"[^"]*"`)
+	quotedSecretText = regexp.MustCompile(`(?i)('(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key)'\s*[:=]\s*)'[^']*'`)
 	bearer           = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+`)
+	urlUserInfo      = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@`)
 	privateKeyBlock  = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
 )
 
@@ -77,7 +80,10 @@ var (
 // avoid passing secret values in the first place.
 func Redact(s string) string {
 	s = privateKeyBlock.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	s = quotedSecret.ReplaceAllString(s, `$1"[REDACTED]"`)
+	s = quotedSecretText.ReplaceAllString(s, `$1'[REDACTED]'`)
 	s = secretAssignment.ReplaceAllString(s, "$1$2[REDACTED]")
 	s = bearer.ReplaceAllString(s, "$1 [REDACTED]")
+	s = urlUserInfo.ReplaceAllString(s, "${1}[REDACTED]@")
 	return s
 }

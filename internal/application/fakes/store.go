@@ -26,23 +26,26 @@ type historyRecord struct {
 type Store struct {
 	mu sync.Mutex
 
-	hosts          map[string]model.Host
-	hostOrder      []string
-	groups         map[string]model.Group
-	groupOrder     []string
-	identities     map[string]model.Identity
-	identityIDs    []string
-	identityByPath map[string]string
-	tunnels        map[string]model.TunnelProfile
-	tunnelOrder    []string
-	settings       model.Settings
-	sessions       []model.SessionRecord
-	activeTab      int
-	macros         []model.Macro
-	history        []historyRecord
-	historySeq     uint64
-	creds          map[string]string
-	window         map[string]model.WindowState
+	hosts           map[string]model.Host
+	hostOrder       []string
+	groups          map[string]model.Group
+	groupOrder      []string
+	identities      map[string]model.Identity
+	identityIDs     []string
+	identityByPath  map[string]string
+	tunnels         map[string]model.TunnelProfile
+	tunnelOrder     []string
+	settings        model.Settings
+	sessions        []model.SessionRecord
+	activeTab       int
+	macros          []model.Macro
+	history         []historyRecord
+	historySeq      uint64
+	creds           map[string]string
+	window          map[string]model.WindowState
+	audits          map[string]model.AIAuditRecord
+	AuditPutErr     error
+	AuditRecordsErr error
 }
 
 var (
@@ -57,6 +60,7 @@ var (
 	_ application.WindowStateRepository = (*Store)(nil)
 	_ application.ImportRepository      = (*Store)(nil)
 	_ application.TunnelRepository      = (*Store)(nil)
+	_ application.AIAuditRepository     = (*Store)(nil)
 )
 
 func NewStore() *Store {
@@ -75,7 +79,104 @@ func NewStore() *Store {
 		settings:       cloneSettings(model.DefaultSettings()),
 		creds:          map[string]string{},
 		window:         map[string]model.WindowState{},
+		audits:         map[string]model.AIAuditRecord{},
 	}
+}
+
+func (s *Store) SetAuditPutError(err error) {
+	s.mu.Lock()
+	s.AuditPutErr = err
+	s.mu.Unlock()
+}
+
+func (s *Store) SetAuditRecordsError(err error) {
+	s.mu.Lock()
+	s.AuditRecordsErr = err
+	s.mu.Unlock()
+}
+
+func (s *Store) PutAudit(record model.AIAuditRecord, retentionDays, maxEntries int, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.AuditPutErr != nil {
+		return s.AuditPutErr
+	}
+	if record.ID == "" {
+		record.ID = model.NewID("aud")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if record.At.IsZero() {
+		record.At = now
+	} else {
+		record.At = record.At.UTC()
+	}
+	if retentionDays < model.MinAIAuditRetentionDays || retentionDays > model.MaxAIAuditRetentionDays {
+		retentionDays = model.DefaultAIAuditRetentionDays
+	}
+	if maxEntries <= 0 {
+		maxEntries = model.MaxAIAuditEntries
+	}
+	if s.audits == nil {
+		s.audits = map[string]model.AIAuditRecord{}
+	}
+	s.audits[record.ID] = record
+	cutoff := now.Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	for id, item := range s.audits {
+		if id != record.ID && !item.At.IsZero() && item.At.Before(cutoff) {
+			delete(s.audits, id)
+		}
+	}
+	if len(s.audits) > maxEntries {
+		items := make([]model.AIAuditRecord, 0, len(s.audits))
+		for _, item := range s.audits {
+			items = append(items, item)
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].At.Equal(items[j].At) {
+				return items[i].ID > items[j].ID
+			}
+			return items[i].At.After(items[j].At)
+		})
+		for _, item := range items[maxEntries:] {
+			delete(s.audits, item.ID)
+		}
+	}
+	return nil
+}
+
+func (s *Store) AuditRecords(limit int) ([]model.AIAuditRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.AuditRecordsErr != nil {
+		return nil, s.AuditRecordsErr
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	out := make([]model.AIAuditRecord, 0, len(s.audits))
+	for _, item := range s.audits {
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].At.Equal(out[j].At) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].At.After(out[j].At)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) AuditCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.audits)
 }
 
 func cloneHost(h model.Host) model.Host {

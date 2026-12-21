@@ -181,6 +181,47 @@ func (s *TunnelService) StopTunnel(key, id string) error {
 	return err
 }
 
+// StopByIdentifier stops the first live tunnel matching a tunnel ID or
+// profile ID across every pane manager. It is used by application-level MCP
+// stop_tunnel, which has no current-pane concept.
+func (s *TunnelService) StopByIdentifier(identifier string) (bool, error) {
+	if s == nil || strings.TrimSpace(identifier) == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	bindings := make(map[string]*tunnelManagerBinding, len(s.managers))
+	for key, binding := range s.managers {
+		bindings[key] = binding
+	}
+	s.mu.Unlock()
+	found := false
+	var stopErr error
+	for key, binding := range bindings {
+		var matched string
+		for _, snapshot := range binding.manager.Snapshots() {
+			if snapshot.ID == identifier || snapshot.ProfileID == identifier {
+				matched = snapshot.ID
+				break
+			}
+		}
+		if matched == "" {
+			continue
+		}
+		found = true
+		if err := binding.manager.Stop(matched); err != nil && stopErr == nil {
+			stopErr = err
+		}
+		if len(binding.manager.Snapshots()) == 0 {
+			if taken := s.takeBinding(key, binding); taken != nil {
+				if err := taken.manager.Close(); err != nil && stopErr == nil {
+					stopErr = err
+				}
+			}
+		}
+	}
+	return found, stopErr
+}
+
 func (s *TunnelService) Snapshots(key string) []TunnelSnapshot {
 	if s == nil {
 		return nil

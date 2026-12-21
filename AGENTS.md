@@ -71,12 +71,13 @@ cmd/mterm -> presentation + infrastructure + application（唯一 composition ro
 
 - 唯一结构化存储为 `<UserData>/mterm.db`（bbolt，目录 `0700`、文件 `0600`）；不读取、不迁移、不兼容旧 `mterm.json`、`history.json`、`window-state.json`。
 - 不做资产导出、导入、配置备份或恢复；OpenSSH config 与 CSV 会话导入仍保留，但只写入 bbolt。
-- bucket 包括 `meta`、`hosts`、`groups`、`identities`、`identity_paths`、`sessions`、`macros`、`history`、`credentials`、`settings`、`window_state`、`tunnels`；当前 `SchemaVersion = 2`，详见 [`docs/storage-bbolt.md`](docs/storage-bbolt.md)。
+- bucket 包括 `meta`、`hosts`、`groups`、`identities`、`identity_paths`、`sessions`、`macros`、`history`、`credentials`、`settings`、`window_state`、`tunnels`、`audit`；当前 `SchemaVersion = 3`，详见 [`docs/storage-bbolt.md`](docs/storage-bbolt.md)。
 - 隧道配置按主机保存在 `tunnels` bucket，运行时监听与状态只存内存；删除主机必须同事务级联删除其隧道配置，并在确认框提示数量。
-- 设置按 `ui/terminal/connection/security/transfer/shortcuts` 六个逻辑分组存为 JSON key；窗口状态通过 `mygo.WindowStateStore` 写入 `window_state`，退出时由 composition root 在 MyGo 返回后关闭 DB。
+- 设置按 `ui/terminal/connection/security/transfer/shortcuts/mcp/ai-assistant` 逻辑分组存为 JSON key；旧 `ai` 分组在打开数据库时迁移到 `mcp` 与 `ai-assistant` 并删除。窗口状态通过 `mygo.WindowStateStore` 写入 `window_state`，退出时由 composition root 在 MyGo 返回后关闭 DB。
 - 命令历史上限 `10000` 条，追加与裁剪在同一写事务内；`known_hosts`、私钥文件、`mterm.log`、`session-running` 继续独立于 bbolt。
 - 当前阶段按用户要求允许将主机密码/私钥口令明文保存在独立 `credentials` bucket（键为 `hostID#password` / `hostID#passphrase`）；后续安全加固必须迁移到加密存储或系统钥匙串。
 - 凭据读取顺序为内存 → bbolt `credentials` → 系统钥匙串（钥匙串命中时回填 bbolt）；主机表单、密码提示、CSV 导入均统一走 `CredentialService`。
+- MCP Token（`mcp#server_token`）与模型提供商 API Key（`assistant#provider#<profileID>#api_key`）直接写入 bbolt `credentials` bucket，不使用系统钥匙串；删除主机时不得误删这些应用级密钥。
 - 删除主机在同一 bbolt 事务中清理 `hostID#` 凭据；认证失败必须清除错误凭据与内存缓存；复制主机同步复制本地凭据。
 - bbolt 删除数据后不会自动缩小文件；需要空间回收时按 [`docs/storage-bbolt.md`](docs/storage-bbolt.md) 的重建/压缩维护策略处理。
 

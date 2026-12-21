@@ -79,7 +79,8 @@ func deleteCredentialPrefix(tx *bolt.Tx, prefix string) error {
 	}
 	var keys [][]byte
 	if err := b.ForEach(func(k, _ []byte) error {
-		if strings.HasPrefix(string(k), prefix) {
+		account := string(k)
+		if strings.HasPrefix(account, prefix) && !reservedApplicationCredential(account) {
 			keys = append(keys, append([]byte(nil), k...))
 		}
 		return nil
@@ -92,4 +93,15 @@ func deleteCredentialPrefix(tx *bolt.Tx, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// reservedApplicationCredential reports keys that belong to application
+// services rather than hosts. A user could configure a host whose ID equals
+// "mcp" or "assistant"; deleting that host must never erase the MCP token or
+// model provider keys stored in the same credentials bucket.
+func reservedApplicationCredential(account string) bool {
+	if account == "mcp#server_token" {
+		return true
+	}
+	return strings.HasPrefix(account, "assistant#provider#") && strings.HasSuffix(account, "#api_key")
 }

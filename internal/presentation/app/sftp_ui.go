@@ -336,7 +336,9 @@ func (a *app) hideFilePanel(key string) {
 	if p := a.filePanels[key]; p != nil {
 		p.open = false
 	}
-	if a.tunnelDockOpen[key] {
+	if a.aiDockOpen[key] && a.aiAssistantEnabled() {
+		a.sessionDockMode[key] = "ai"
+	} else if a.tunnelDockOpen[key] {
 		a.sessionDockMode[key] = "tunnel"
 	} else {
 		delete(a.sessionDockMode, key)
@@ -379,8 +381,12 @@ func (a *app) closeFilePanel(key string) {
 		p.fs = nil
 	}
 	delete(a.filePanels, key)
-	delete(a.sessionDockMode, key)
 	delete(a.tunnelDockOpen, key)
+	if a.aiDockOpen[key] && a.aiAssistantEnabled() {
+		a.sessionDockMode[key] = "ai"
+	} else {
+		delete(a.sessionDockMode, key)
+	}
 	a.touchFilePanelLayout()
 	a.scheduleFileTransfers()
 }
@@ -411,6 +417,9 @@ func (a *app) closeAllFilePanels() {
 	}
 	for key := range a.tunnelDockOpen {
 		delete(a.tunnelDockOpen, key)
+	}
+	for key := range a.aiDockOpen {
+		delete(a.aiDockOpen, key)
 	}
 }
 

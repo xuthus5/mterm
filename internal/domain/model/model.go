@@ -137,6 +137,8 @@ type Settings struct {
 	ReduceMotion          bool              `json:"reduceMotion"`
 	Shortcuts             map[string]string `json:"shortcuts,omitempty"`
 	Transfer              TransferSettings  `json:"transfer"`
+	AI                    AISettings        `json:"ai"`
+	Assistant             AssistantSettings `json:"assistant"`
 }
 
 // TransferSettings controls SFTP transfer scheduling, durability and
@@ -239,6 +241,8 @@ func DefaultSettings() Settings {
 		ReduceMotion:          false,
 		Shortcuts:             map[string]string{},
 		Transfer:              DefaultTransferSettings(),
+		AI:                    DefaultAISettings(),
+		Assistant:             DefaultAssistantSettings(),
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"mterm/internal/domain"
 	"mterm/internal/domain/model"
@@ -22,6 +23,33 @@ type groupDeleteRepository interface {
 type GroupService struct {
 	groups GroupRepository
 	hosts  HostRepository
+
+	hostRemovedMu sync.Mutex
+	hostRemovedFn []func([]string)
+}
+
+// AddHostRemovalListener registers a callback for hosts removed by a group
+// cascade delete.
+func (s *GroupService) AddHostRemovalListener(fn func([]string)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.hostRemovedMu.Lock()
+	s.hostRemovedFn = append(s.hostRemovedFn, fn)
+	s.hostRemovedMu.Unlock()
+}
+
+func (s *GroupService) notifyHostsRemoved(ids []string) {
+	if s == nil || len(ids) == 0 {
+		return
+	}
+	s.hostRemovedMu.Lock()
+	listeners := append([]func([]string){}, s.hostRemovedFn...)
+	s.hostRemovedMu.Unlock()
+	copied := append([]string(nil), ids...)
+	for _, fn := range listeners {
+		fn(copied)
+	}
 }
 
 func NewGroupService(groups GroupRepository, hosts HostRepository) *GroupService {
@@ -257,6 +285,7 @@ func (s *GroupService) RemoveWithDelete(id string) ([]string, error) {
 		if err := repo.RemoveGroupWithDelete(id); err != nil {
 			return nil, err
 		}
+		s.notifyHostsRemoved(hostIDs)
 		return hostIDs, nil
 	}
 	if s.hosts == nil {
@@ -268,6 +297,7 @@ func (s *GroupService) RemoveWithDelete(id string) ([]string, error) {
 	if err := s.groups.RemoveGroupWithMove(id, ""); err != nil {
 		return nil, err
 	}
+	s.notifyHostsRemoved(hostIDs)
 	return hostIDs, nil
 }
 

@@ -1,6 +1,9 @@
 package application
 
-import "io"
+import (
+	"io"
+	"time"
+)
 
 // ServicesDeps is the complete dependency set assembled by the composition
 // root. Every implementation is supplied from outside the application layer.
@@ -16,22 +19,27 @@ type ServicesDeps struct {
 	Credentials CredentialRepository
 	WindowState WindowStateRepository
 	Imports     ImportRepository
+	Audit       AIAuditRepository
 
-	Keyring          Keyring
-	KeyFiles         KeyFilePort
-	SSH              SSHPort
-	SFTP             SFTPPort
-	Transfer         TransferPort
-	Terminal         TerminalPort
-	Shell            ShellPort
-	HostKeyStore     HostKeyStore
-	HostKeyConfirmer HostKeyConfirmer
-	SecretPrompter   SecretPrompter
-	SSHConfig        SSHConfigPort
-	SessionCSV       SessionCSVPort
-	Tunnel           TunnelPort
-	CommandCapture   func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
-	ConnectionHooks  ConnectionHooks
+	Keyring              Keyring
+	KeyFiles             KeyFilePort
+	SSH                  SSHPort
+	SFTP                 SFTPPort
+	Transfer             TransferPort
+	Terminal             TerminalPort
+	Shell                ShellPort
+	HostKeyStore         HostKeyStore
+	HostKeyConfirmer     HostKeyConfirmer
+	SecretPrompter       SecretPrompter
+	SSHConfig            SSHConfigPort
+	SessionCSV           SessionCSVPort
+	Tunnel               TunnelPort
+	RemoteExec           RemoteExecPort
+	MCPServer            MCPServerPort
+	AssistantModel       AssistantModelPort
+	AISessionIdleTimeout time.Duration
+	CommandCapture       func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	ConnectionHooks      ConnectionHooks
 }
 
 // Services groups the application use cases used by the presentation layer.
@@ -52,6 +60,12 @@ type Services struct {
 	Tunnels        *TunnelService
 	Shell          ShellPort
 	Imports        *ImportService
+	AI             *AIService
+	Policy         *PolicyService
+	Approval       *ApprovalService
+	Audit          *AuditService
+	Ops            *OpsService
+	Assistant      *AssistantService
 }
 
 func NewServices(deps ServicesDeps) *Services {
@@ -73,11 +87,28 @@ func NewServices(deps ServicesDeps) *Services {
 	tunnelProfiles := NewTunnelProfileService(deps.Tunnels, hosts)
 	imports := NewImportService(deps.Imports, deps.SSHConfig, deps.SessionCSV, hosts, groups, identities, credentials)
 	transfers := NewTransferService(settings, connections, credentials, hosts, identities, hostKeys, deps.SSH, deps.SFTP, deps.Transfer, deps.SecretPrompter)
+	aiService := NewAIService(AIServiceDeps{
+		Settings: settings, Credentials: credentials,
+		Hosts: hosts, Groups: groups, Identities: identities, Sessions: connections,
+		History: history, HostKeys: hostKeys, TunnelProfiles: tunnelProfiles, Tunnels: tunnels,
+		AuditRepo: deps.Audit, SSH: deps.SSH, SFTP: deps.SFTP, Tunnel: deps.Tunnel,
+		RemoteExec: deps.RemoteExec, IdleTimeout: deps.AISessionIdleTimeout,
+	})
+	assistant := NewAssistantService(aiService, settings, credentials, deps.AssistantModel)
+	if deps.MCPServer != nil {
+		aiService.SetMCPServerRuntime(deps.MCPServer)
+	}
+	settings.AddSaveListener(aiService.HandleSettingsSaved)
+	hosts.AddRemovalListener(aiService.Ops().InvalidateHosts)
+	groups.AddHostRemovalListener(aiService.Ops().InvalidateHosts)
 	return &Services{
 		Hosts: hosts, Groups: groups, Identities: identities, Settings: settings,
 		Sessions: sessions, History: history, Macros: macros, Credentials: credentials,
 		HostKeys: hostKeys, Connections: connections,
 		SFTP: deps.SFTP, Transfer: transfers, TunnelProfiles: tunnelProfiles, Tunnels: tunnels,
 		Shell: deps.Shell, Imports: imports,
+		AI: aiService, Policy: aiService.Policy(), Approval: aiService.Approval(),
+		Audit: aiService.Audit(), Ops: aiService.Ops(),
+		Assistant: assistant,
 	}
 }

@@ -150,7 +150,7 @@ func TestSettingsWindowUsesMSSHLayoutAndNavigation(t *testing.T) {
 		t.Fatal("terminal page did not render after navigation")
 	}
 
-	for i, label := range []string{uiT706, uiT447, uiT448, uiT184} {
+	for i, label := range []string{uiT706, uiT447, uiT1036, uiT1037, uiT448, uiT184, uiT1120} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
@@ -159,15 +159,35 @@ func TestSettingsWindowUsesMSSHLayoutAndNavigation(t *testing.T) {
 			t.Fatalf("tab %q = %d, want %d", label, a.settingsTab.Peek(), i+2)
 		}
 	}
+	if a.settingsTab.Peek() != settingsAboutTab {
+		t.Fatalf("about tab = %d, want %d", a.settingsTab.Peek(), settingsAboutTab)
+	}
+	if _, ok := tt.Find(uiT050); ok {
+		t.Fatal("about tab still shows the settings save button")
+	}
+	if _, ok := tt.Find(uiT1044); !ok {
+		t.Fatal("about tab is missing the close button")
+	}
+	if err := tt.Click(uiT184); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if _, ok := tt.Find(uiT457); !ok {
 		t.Fatal("shortcuts page did not render")
+	}
+	if err := tt.Click(uiT445); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find(uiT050); !ok {
+		t.Fatal("general tab did not restore the settings save button")
 	}
 }
 
 func TestSettingsDataPageOnlyKeepsDataKeyAndReset(t *testing.T) {
 	a := uiAppFixture(t)
 	a.loadSettingsForm()
-	a.settingsTab.Set(4)
+	a.settingsTab.Set(6)
 	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
 	tt.Frame()
 

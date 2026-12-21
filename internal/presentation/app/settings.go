@@ -129,6 +129,7 @@ func (a *app) loadSettingsForm() {
 	for _, b := range keymap.Defaults() {
 		f.shortcuts[b.Action].Set(km[b.Action])
 	}
+	a.loadAIForm()
 	// Reduce motion is a UI preference; MyGo follows the desktop by
 	// default, so the checkbox mirrors the current effective setting only
 	// when the user has explicitly turned it on.
@@ -328,6 +329,17 @@ func intValue(sig *ui.Signal[string], fallback, min, max int) int {
 }
 
 func (a *app) saveSettingsForm() {
+	if a.aiForm != nil {
+		old := a.settings().AI
+		candidate := a.aiSettingsFromForm()
+		if a.openAIConfirm(old, candidate) {
+			return
+		}
+	}
+	a.saveSettingsFormConfirmed(nil)
+}
+
+func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	f := a.settingsForm
 	s := a.settings()
 	s.SideWidth = a.sideW.Peek()
@@ -393,6 +405,16 @@ func (a *app) saveSettingsForm() {
 		t.SFTPPacketKiB = 32
 	}
 	s.Transfer = t
+	if overrideAI != nil {
+		s.AI = *overrideAI
+	} else if a.aiForm != nil {
+		s.AI = a.aiSettingsFromForm()
+	}
+	assistant := s.Assistant
+	if a.assistantForm != nil {
+		assistant.BuiltinAssistantEnabled = a.assistantForm.enabled.Peek()
+	}
+	s.Assistant = assistant
 	values := make(map[string]ui.KeyShortcut, len(f.shortcuts))
 	for action, sig := range f.shortcuts {
 		values[action] = sig.Peek()
@@ -413,6 +435,19 @@ func (a *app) saveSettingsForm() {
 	// new terminals; existing terminals receive the settings they expose.
 	a.applyTerminalSettings(s)
 	a.scheduleFileTransfers()
+	if !s.Assistant.BuiltinAssistantEnabled {
+		a.closeAIDocks()
+	}
+	a.refreshAIStatus()
+	a.refreshAssistantStatus()
+	a.refreshAIAuditRecords()
+	a.rev.Set(a.rev.Peek() + 1)
+	if s.AI.Enabled && a.aiStatus.Peek().State == "error" {
+		if ui.Current() != nil {
+			ui.Current().Toast(a.aiStatus.Peek().Error)
+		}
+		return
+	}
 	a.closeSettingsWindow()
 	if len(warnings) > 0 {
 		ui.Current().Toast(uiT185 + strings.Join(warnings, "；"))
@@ -529,6 +564,8 @@ func (a *app) settingsWindowClosed(win settingsWindowHandle) {
 	}
 	a.settingsOpen.Set(false)
 	a.resetOpen.Set(false)
+	a.aiConfirmOpen.Set(false)
+	a.cancelDeleteAssistantProvider()
 }
 
 func (a *app) destroySettingsWindow() {
@@ -564,6 +601,8 @@ func (a *app) settingsWindowView() {
 		a.settingsFooter()
 	})
 	a.resetSettingsDialog()
+	a.aiHighRiskConfirmDialog()
+	a.aiProviderConfirmDialog()
 }
 
 func (a *app) settingsTitleBar() {
@@ -584,7 +623,7 @@ func (a *app) settingsTitleBar() {
 }
 
 func (a *app) settingsNavigation() {
-	items := []string{uiT445, uiT446, uiT706, uiT447, uiT448, uiT184}
+	items := []string{uiT445, uiT446, uiT706, uiT447, uiT1036, uiT1037, uiT448, uiT184, uiT1120}
 	ui.Column().Style(s.Width(176), s.NoShrink(true), s.Gap(2), s.Padding(6), s.Background(s.Palette.Surface),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(12),
 		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.08)})).Children(func() {
@@ -615,9 +654,15 @@ func (a *app) settingsPages() {
 					case 3:
 						a.settingsSecurityPage()
 					case 4:
-						a.settingsDataPage()
+						a.settingsMCPPage()
 					case 5:
+						a.settingsAIAssistantPage()
+					case 6:
+						a.settingsDataPage()
+					case 7:
 						a.settingsShortcutsPage()
+					case settingsAboutTab:
+						a.settingsAboutPage()
 					}
 				})
 			})
@@ -626,11 +671,17 @@ func (a *app) settingsPages() {
 }
 
 func (a *app) settingsFooter() {
-	ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Height(56),
-		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 24), s.Gap(8), s.Background(s.Palette.Surface),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-		a.outlineButton(uiT098, a.closeSettingsWindow)
-		ui.PrimaryButton(uiT050).OnClick(a.saveSettingsForm)
+	ui.Dynamic(func() {
+		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Height(56),
+			s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 24), s.Gap(8), s.Background(s.Palette.Surface),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+			if a.settingsTab.Get() == settingsAboutTab {
+				ui.PrimaryButton(uiT1044).OnClick(a.closeSettingsWindow)
+				return
+			}
+			a.outlineButton(uiT098, a.closeSettingsWindow)
+			ui.PrimaryButton(uiT050).OnClick(a.saveSettingsForm)
+		})
 	})
 }
 
@@ -1067,6 +1118,8 @@ func (a *app) resetSettings() {
 	a.applyTheme()
 	a.loadSettingsForm()
 	a.applyTerminalSettings(s)
+	a.refreshAIStatus()
+	a.refreshAIAuditRecords()
 	a.resetOpen.Set(false)
 	ui.Current().Toast(uiT331)
 }

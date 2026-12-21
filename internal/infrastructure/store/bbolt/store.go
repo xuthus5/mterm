@@ -22,7 +22,7 @@ import (
 )
 
 // SchemaVersion is the on-disk bbolt schema version.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // MaxHistoryEntries is the hard upper bound for persisted command history.
 const MaxHistoryEntries = 10000
@@ -55,6 +55,7 @@ const (
 	bucketSettings      = "settings"
 	bucketWindowState   = "window_state"
 	bucketTunnels       = "tunnels"
+	bucketAudit         = "audit"
 )
 
 var buckets = []string{
@@ -70,6 +71,7 @@ var buckets = []string{
 	bucketSettings,
 	bucketWindowState,
 	bucketTunnels,
+	bucketAudit,
 }
 
 const (
@@ -164,6 +166,9 @@ func (s *Store) initialize() error {
 		if err := ensureDefaultGroupTx(tx); err != nil {
 			return err
 		}
+		if err := migrateLegacyAISettingsTx(tx); err != nil {
+			return err
+		}
 		return ensureDefaultSettings(tx)
 	})
 	if err != nil {
@@ -193,6 +198,11 @@ func migrateTx(tx *bolt.Tx, from int) error {
 		case 1:
 			// Version 1 had no tunnel profile bucket; bucket creation above
 			// creates it before this migration records version 2.
+		case 2:
+			// Version 2 had no AI audit bucket; bucket creation above creates
+			// it before this migration records version 3. Existing hosts,
+			// groups, credentials, settings, history, tunnels and window state
+			// are preserved untouched.
 		default:
 			return fmt.Errorf("%w: 缺少迁移路径 %d -> %d", ErrCorrupt, version, SchemaVersion)
 		}

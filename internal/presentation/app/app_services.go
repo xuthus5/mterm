@@ -28,6 +28,7 @@ func (a *app) configureServices(deps application.ServicesDeps) {
 		deps.CommandCapture = a.commandCapture
 	}
 	a.services = application.NewServices(deps)
+	a.bindAIServices()
 }
 
 func (a *app) onMain(fn func()) {

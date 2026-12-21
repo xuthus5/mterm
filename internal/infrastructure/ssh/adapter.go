@@ -65,6 +65,7 @@ func newClientConn(client *Client) clientConn {
 type Adapter struct{}
 
 var _ application.SSHPort = Adapter{}
+var _ application.RemoteExecPort = Adapter{}
 
 func NewAdapter() Adapter { return Adapter{} }
 
@@ -82,6 +83,17 @@ func (Adapter) DialClient(ctx context.Context, req application.SSHRequest) (appl
 		return nil, err
 	}
 	return newClientConn(client), nil
+}
+
+// Exec runs one bounded non-interactive command on an existing authenticated
+// transport. It never requests a PTY and never reuses an interactive shell
+// channel.
+func (Adapter) Exec(ctx context.Context, transport application.SSHTransport, req application.RemoteExecRequest) (application.RemoteExecOutput, error) {
+	raw, ok := transport.(interface{ RawClient() *ssh.Client })
+	if !ok || raw.RawClient() == nil {
+		return application.RemoteExecOutput{}, errors.New("缺少 SSH 传输通道")
+	}
+	return execOnClient(ctx, raw.RawClient(), req)
 }
 
 func dialOptions(ctx context.Context, req application.SSHRequest) DialOptions {

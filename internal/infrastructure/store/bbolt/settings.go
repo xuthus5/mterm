@@ -10,13 +10,21 @@ import (
 )
 
 const (
-	settingsUI         = "ui"
-	settingsTerminal   = "terminal"
-	settingsConnection = "connection"
-	settingsSecurity   = "security"
-	settingsTransfer   = "transfer"
-	settingsShortcuts  = "shortcuts"
+	settingsUI          = "ui"
+	settingsTerminal    = "terminal"
+	settingsConnection  = "connection"
+	settingsSecurity    = "security"
+	settingsTransfer    = "transfer"
+	settingsShortcuts   = "shortcuts"
+	settingsMCP         = "mcp"
+	settingsAIAssistant = "ai-assistant"
+	settingsLegacyAI    = "ai"
 )
+
+type legacyAISettingsDTO struct {
+	model.AISettings
+	BuiltinAssistantEnabled bool `json:"builtinAssistantEnabled,omitempty"`
+}
 
 type settingsUIDTO struct {
 	ThemePreset    string  `json:"themePreset"`
@@ -82,9 +90,11 @@ func defaultSettingsGroups() map[string]any {
 			KeepaliveFails: s.KeepaliveFails, AgentForwarding: s.AgentForwarding,
 			HistoryEnabled: s.HistoryEnabled, ConfirmCloseAll: s.ConfirmCloseAll,
 		},
-		settingsSecurity:  settingsSecurityDTO{OSC52Write: s.OSC52Write, OSC52Read: s.OSC52Read},
-		settingsTransfer:  s.Transfer,
-		settingsShortcuts: settingsShortcutsDTO{Shortcuts: cloneShortcuts(s.Shortcuts)},
+		settingsSecurity:    settingsSecurityDTO{OSC52Write: s.OSC52Write, OSC52Read: s.OSC52Read},
+		settingsTransfer:    s.Transfer,
+		settingsShortcuts:   settingsShortcutsDTO{Shortcuts: cloneShortcuts(s.Shortcuts)},
+		settingsMCP:         s.AI,
+		settingsAIAssistant: s.Assistant,
 	}
 }
 
@@ -121,6 +131,8 @@ func encodeSettingsGroups(v model.Settings) (map[string][]byte, error) {
 	dto[settingsSecurity] = settingsSecurityDTO{OSC52Write: v.OSC52Write, OSC52Read: v.OSC52Read}
 	dto[settingsTransfer] = v.Transfer
 	dto[settingsShortcuts] = settingsShortcutsDTO{Shortcuts: cloneShortcuts(v.Shortcuts)}
+	dto[settingsMCP] = v.AI
+	dto[settingsAIAssistant] = v.Assistant
 
 	out := make(map[string][]byte, len(dto))
 	for key, value := range dto {
@@ -153,6 +165,45 @@ func ensureDefaultSettings(tx *bolt.Tx) error {
 	return nil
 }
 
+func migrateLegacyAISettingsTx(tx *bolt.Tx) error {
+	b, err := requireBucket(tx, bucketSettings)
+	if err != nil {
+		return err
+	}
+	raw := b.Get([]byte(settingsLegacyAI))
+	if raw == nil {
+		return nil
+	}
+	var legacy legacyAISettingsDTO
+	if err := decode(raw, &legacy); err != nil {
+		return fmt.Errorf("读取旧 AI 设置: %w", err)
+	}
+	if b.Get([]byte(settingsMCP)) == nil {
+		data, err := encode(legacy.AISettings)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(settingsMCP), data); err != nil {
+			return err
+		}
+	}
+	if b.Get([]byte(settingsAIAssistant)) == nil {
+		assistant := model.DefaultAssistantSettings()
+		assistant.BuiltinAssistantEnabled = legacy.BuiltinAssistantEnabled
+		data, err := encode(assistant)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(settingsAIAssistant), data); err != nil {
+			return err
+		}
+	}
+	if err := b.Delete([]byte(settingsLegacyAI)); err != nil {
+		return err
+	}
+	return nil
+}
+
 func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	b, err := requireBucket(tx, bucketSettings)
 	if err != nil {
@@ -179,6 +230,8 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	securitySettings := settingsSecurityDTO{OSC52Write: s.OSC52Write, OSC52Read: s.OSC52Read}
 	transferSettings := s.Transfer
 	shortcuts := settingsShortcutsDTO{Shortcuts: cloneShortcuts(s.Shortcuts)}
+	mcpSettings := s.AI
+	assistantSettings := s.Assistant
 
 	read := func(key string, target any) error {
 		raw := b.Get([]byte(key))
@@ -205,6 +258,28 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	if err := read(settingsShortcuts, &shortcuts); err != nil {
 		return model.Settings{}, nil, fmt.Errorf("读取设置 %s: %w", settingsShortcuts, err)
 	}
+	var legacy legacyAISettingsDTO
+	hasLegacy := false
+	if legacyRaw := b.Get([]byte(settingsLegacyAI)); legacyRaw != nil {
+		if err := decode(legacyRaw, &legacy); err != nil {
+			return model.Settings{}, nil, fmt.Errorf("读取设置 %s: %w", settingsLegacyAI, err)
+		}
+		hasLegacy = true
+	}
+	if b.Get([]byte(settingsMCP)) != nil {
+		if err := read(settingsMCP, &mcpSettings); err != nil {
+			return model.Settings{}, nil, fmt.Errorf("读取设置 %s: %w", settingsMCP, err)
+		}
+	} else if hasLegacy {
+		mcpSettings = legacy.AISettings
+	}
+	if b.Get([]byte(settingsAIAssistant)) != nil {
+		if err := read(settingsAIAssistant, &assistantSettings); err != nil {
+			return model.Settings{}, nil, fmt.Errorf("读取设置 %s: %w", settingsAIAssistant, err)
+		}
+	} else if hasLegacy {
+		assistantSettings.BuiltinAssistantEnabled = legacy.BuiltinAssistantEnabled
+	}
 
 	out := model.Settings{
 		ThemePreset: ui.ThemePreset, Dark: ui.Dark, SideWidth: ui.SideWidth,
@@ -222,6 +297,8 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 		ConfirmCloseAll: connection.ConfirmCloseAll,
 		OSC52Write:      securitySettings.OSC52Write, OSC52Read: securitySettings.OSC52Read,
 		Transfer: transferSettings, Shortcuts: cloneShortcuts(shortcuts.Shortcuts),
+		AI:        mcpSettings,
+		Assistant: assistantSettings,
 	}
 	out, warnings := model.NormalizeSettings(out)
 	return out, warnings, nil

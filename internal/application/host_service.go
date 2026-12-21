@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"mterm/internal/domain"
@@ -17,6 +18,32 @@ type HostService struct {
 	groups     GroupRepository
 	identities IdentityRepository
 	creds      CredentialRepository
+
+	hooksMu   sync.Mutex
+	removedFn []func([]string)
+}
+
+// AddRemovalListener registers a callback invoked after hosts are deleted.
+func (s *HostService) AddRemovalListener(fn func([]string)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.removedFn = append(s.removedFn, fn)
+	s.hooksMu.Unlock()
+}
+
+func (s *HostService) notifyRemoved(ids []string) {
+	if s == nil || len(ids) == 0 {
+		return
+	}
+	s.hooksMu.Lock()
+	listeners := append([]func([]string){}, s.removedFn...)
+	s.hooksMu.Unlock()
+	copied := append([]string(nil), ids...)
+	for _, fn := range listeners {
+		fn(copied)
+	}
 }
 
 func NewHostService(hosts HostRepository, groups GroupRepository, identities IdentityRepository, creds CredentialRepository) *HostService {
@@ -136,14 +163,22 @@ func (s *HostService) Delete(id string) error {
 	if s == nil || s.hosts == nil {
 		return errors.New("主机仓储未配置")
 	}
-	return s.hosts.RemoveHost(id)
+	if err := s.hosts.RemoveHost(id); err != nil {
+		return err
+	}
+	s.notifyRemoved([]string{id})
+	return nil
 }
 
 func (s *HostService) DeleteMany(ids []string) (int, error) {
 	if s == nil || s.hosts == nil {
 		return 0, errors.New("主机仓储未配置")
 	}
-	return s.hosts.RemoveHosts(ids)
+	removed, err := s.hosts.RemoveHosts(ids)
+	if err == nil && removed > 0 {
+		s.notifyRemoved(ids)
+	}
+	return removed, err
 }
 
 // Duplicate copies a host, resetting identity/timestamps, and copies its
