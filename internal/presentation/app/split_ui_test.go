@@ -61,10 +61,12 @@ func TestSplitPaneShowsHostKeyConfirmation(t *testing.T) {
 	a.mu.Lock()
 	a.hostKeys[key] = req
 	a.mu.Unlock()
+	a.hkPrompt.Set(req)
 	a.paneStates[key] = connState{status: "connecting"}
 
 	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
-	for _, label := range []string{uiT285, req.host, uiT054, uiT209} {
+	tt.Frame()
+	for _, label := range []string{uiT285, req.host, req.key.Type + "  " + req.key.Fingerprint, uiT054, uiT209} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("split pane host-key confirmation is missing %q", label)
 		}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // NormalizeSettings repairs missing or out-of-range settings without
@@ -40,6 +41,23 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 		v.Nav = def.Nav
 		warn("导航页")
 	}
+	switch v.CloseBehavior {
+	case "":
+		v.CloseBehavior = def.CloseBehavior
+	case CloseBehaviorQuit, CloseBehaviorTray:
+	default:
+		v.CloseBehavior = def.CloseBehavior
+		warn("关闭主窗口行为")
+	}
+	// TerminalConfigVersion 1 shipped JetBrains Mono at 13 DIPs. Upgrade an
+	// untouched default block once while preserving any user customization.
+	if v.TerminalConfigVersion < terminalConfigVersion {
+		if strings.TrimSpace(v.FontFamily) == legacyTerminalFontFamily && v.FontSize == legacyTerminalFontSize {
+			v.FontFamily = def.FontFamily
+			v.FontSize = def.FontSize
+		}
+		v.TerminalConfigVersion = terminalConfigVersion
+	}
 	if v.FontFamily == "" {
 		v.FontFamily = def.FontFamily
 		warn("字体")
@@ -47,6 +65,11 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 	if v.FontSize < 8 || v.FontSize > 40 {
 		v.FontSize = def.FontSize
 		warn("字号")
+	}
+	v.LocalShell = strings.TrimSpace(v.LocalShell)
+	if len(v.LocalShell) > 4096 || strings.ContainsFunc(v.LocalShell, unicode.IsControl) {
+		v.LocalShell = ""
+		warn("本地终端路径")
 	}
 	if v.Scrollback <= 0 {
 		v.Scrollback = def.Scrollback
@@ -73,9 +96,6 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 	if v.PaddingY < -1 || v.PaddingY > 64 {
 		v.PaddingY = def.PaddingY
 		warn("垂直内边距")
-	}
-	if v.TerminalConfigVersion == 0 {
-		v.TerminalConfigVersion = def.TerminalConfigVersion
 	}
 	switch v.RightClickAction {
 	case "":

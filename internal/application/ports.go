@@ -291,9 +291,17 @@ type TerminalPort interface {
 	Create(spec TerminalSpec) (Terminal, error)
 }
 
-// ShellPort supplies local-shell execution details.
+// LocalShellCandidate is one shell executable discovered on the local system.
+type LocalShellCandidate struct {
+	Name string
+	Path string
+}
+
+// ShellPort supplies local-shell execution details and discovers available
+// shells on the current operating system.
 type ShellPort interface {
 	DefaultShell() string
+	DetectShells() []LocalShellCandidate
 }
 
 // HostKeyStore is the known_hosts file adapter.
@@ -304,15 +312,20 @@ type HostKeyStore interface {
 	Add(hostname string, key model.HostKeyMaterial) error
 }
 
-// HostKeyPrompt is shown when a host key is not yet trusted.
+// HostKeyPrompt is shown when a host key is not yet trusted or has changed.
 type HostKeyPrompt struct {
 	SessionKey  string
 	Host        string
 	Type        string
 	Fingerprint string
+	// Status is HostKeyUnknown for first use or HostKeyChanged when an
+	// existing trusted key differs. Known lists the saved primary-known_hosts
+	// entries for the changed host so the user can compare fingerprints.
+	Status model.HostKeyStatus
+	Known  []model.TrustedHostEntry
 }
 
-// HostKeyConfirmer asks the user about an unknown host key.
+// HostKeyConfirmer asks the user about an unknown or changed host key.
 type HostKeyConfirmer interface {
 	ConfirmHostKey(ctx context.Context, prompt HostKeyPrompt) (bool, error)
 }

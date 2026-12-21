@@ -182,29 +182,28 @@ func (a *app) PromptSecret(ctx context.Context, sessionKey, kind, message string
 	return a.askPrompt(ctx, sessionKey, kind, message)
 }
 
-// ConfirmHostKey implements application.HostKeyConfirmer using the inline
-// host-key confirmation card shown in the connecting state.
+// ConfirmHostKey implements application.HostKeyConfirmer using the global
+// modal confirmation dialog. Multiple concurrent requests are queued so one
+// prompt is shown at a time and each answer remains isolated per session.
 func (a *app) ConfirmHostKey(ctx context.Context, prompt application.HostKeyPrompt) (bool, error) {
 	req := &hostKeyRequest{
 		host:   prompt.Host,
 		key:    model.HostKeyMaterial{Type: prompt.Type, Fingerprint: prompt.Fingerprint},
 		tabKey: prompt.SessionKey,
+		status: prompt.Status,
+		known:  append([]model.TrustedHostEntry(nil), prompt.Known...),
 		result: make(chan bool, 1),
 	}
-	a.mu.Lock()
-	a.hostKeys[prompt.SessionKey] = req
-	a.mu.Unlock()
-	refresh := func() {
-		a.onMain(func() { a.rev.Set(a.rev.Peek() + 1) })
-	}
-	refresh()
+	a.enqueueHostKeyRequest(req)
 	defer func() {
-		a.mu.Lock()
-		if a.hostKeys[prompt.SessionKey] == req {
-			delete(a.hostKeys, prompt.SessionKey)
-		}
-		a.mu.Unlock()
-		refresh()
+		a.removeHostKeyRequest(req)
+		a.onMain(func() {
+			if a.hkPrompt.Peek() == req {
+				a.hkPrompt.Set(nil)
+			}
+			a.showNextHostKeyPrompt()
+			a.rev.Set(a.rev.Peek() + 1)
+		})
 	}()
 	select {
 	case ok := <-req.result:

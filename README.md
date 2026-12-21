@@ -14,9 +14,10 @@ mterm 是一个基于 [MyGo](https://github.com/egoist/mygo) 的原生跨平台 
 ## 功能特性
 
 - **原生桌面体验**：MyGo 原生 UI，无 WebView；支持 Linux、Windows、macOS 的 `amd64` 与 `arm64`。
+- **系统托盘**：可在“设置 → 通用 → 应用行为”选择关闭主窗口时直接退出或最小化到托盘；托盘菜单可恢复主窗口或退出应用。
 - **SSH 会话管理**：主机、分组、密钥与凭据管理；支持 Agent、密码、私钥和 keyboard-interactive 认证。
 - **连接可靠性**：ProxyJump、Agent Forwarding、Keepalive、自动重连、主机密钥严格校验与已信任主机管理。
-- **终端能力**：多标签与分屏、终端搜索、选择即复制、右键行为、OSC 52 策略、本地 Shell 标签。
+- **终端能力**：多标签与分屏、终端搜索、选择即复制、右键行为、OSC 52 策略、本地 Shell 标签；本地终端会自动探测系统可用 shell（bash/zsh/fish、PowerShell/cmd/Git Bash 等），也可手动填写可执行文件路径。
 - **SFTP 文件传输**：文件浏览与管理、上传/下载队列、断点续传、重试、无进度超时、并发与内存预算限制。
 - **SSH 隧道**：本地转发、远程转发与 SOCKS5 代理，支持保存配置、状态查看和非回环监听确认。
 - **效率工具**：宏与快捷键、命令历史检索、范围限定的敏感信息过滤。
@@ -122,7 +123,7 @@ sh scripts/ci-local.sh
 
 - 结构化数据保存在平台用户数据目录下的 `mterm.db`（bbolt，目录 `0700`、文件 `0600`），设置按 `ui`、`terminal`、`connection`、`security`、`transfer`、`shortcuts`、`mcp`、`ai-assistant` 分组保存。
 - 主机密码/私钥口令当前按过渡方案保存在独立 `credentials` bucket；MCP Token 与模型 API Key 同样直接保存在该 bucket，不进入普通设置 JSON。
-- 主机密钥采用严格校验策略：未知或变化的主机密钥不会自动信任。
+- 主机密钥采用严格校验策略：交互式会话遇到未知或变化的主机密钥时会弹框展示主机与旧/新指纹，必须显式确认后才会写入 known_hosts；MCP/AI 工具调用始终保持严格校验，不会弹框或自动信任。
 - MCP Token、模型 API Key、密码和私钥内容不会返回给模型或 MCP 工具，也不会写入审计正文。
 - 应用不包含遥测或自动上报；MCP 服务默认关闭且只监听回环地址。
 - 当前版本不提供资产导出、配置备份/恢复或旧 JSON 迁移；OpenSSH config 与 CSV 会话导入仍然可用，且只写入 bbolt。

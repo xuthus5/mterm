@@ -94,13 +94,13 @@
 | 小标题 | `Noto Sans CJK SC` | `13` | Semibold |
 | 页面标题 | `Noto Sans CJK SC` | `15` | Semibold |
 | 空状态标题 | `Noto Sans CJK SC` | `24` | Semibold |
-| 终端与地址 | `JetBrains Mono`，CJK 回退 `Noto Sans Mono CJK SC` | 设置在 `12–14` | 用户可调 |
+| 终端 | 默认 `Consolas,'Courier New','Droid Sans Mono', monospace`，CJK 由系统字体回退 | 默认 `16`，用户可调 `8–40` | 用户可调 |
 
 字体策略：
 
 - 首选依赖系统字体，避免第一版增加打包体积。
 - 如果要求跨机器像素级一致，再评估内置字体及许可证、包体积和 CJK 字体加载时间。
-- 终端字体必须包含 CJK 回退，否则中文命令输出会出现方框或字体跳变。
+- 终端字体栈依赖系统 CJK 回退，避免中文命令输出出现方框或字体跳变。
 
 ### 3.4 动效
 

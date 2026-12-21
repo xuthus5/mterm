@@ -882,13 +882,11 @@ func (s *TransferService) dialDedicatedClient(ctx context.Context, target *dedic
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	prompt := func(kind, message string) (string, error) {
 		if s.prompter == nil {
 			return "", errors.New("缺少交互式密钥输入适配器")
 		}
-		value, err := s.prompter.PromptSecret(dialCtx, target.sessionKey, kind, message)
+		value, err := s.prompter.PromptSecret(ctx, target.sessionKey, kind, message)
 		if err != nil {
 			return "", err
 		}
@@ -914,7 +912,7 @@ func (s *TransferService) dialDedicatedClient(ctx context.Context, target *dedic
 	if s.hostKeys != nil {
 		verifier = s.hostKeys.Verifier(target.tabKey)
 	}
-	client, err := s.ssh.DialClient(dialCtx, SSHRequest{
+	client, err := s.ssh.DialClient(ctx, SSHRequest{
 		Host: target.host, Password: password, Passphrase: target.passphrase,
 		Identity: target.identity, Certificate: target.certificate, HostKey: verifier,
 		Prompt: prompt, Agent: true, Timeout: timeout,

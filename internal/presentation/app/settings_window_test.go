@@ -47,6 +47,10 @@ func (w *fakeSettingsWindow) Focus() {
 	w.focus++
 }
 
+func (w *fakeSettingsWindow) Hide() {
+	w.visible = false
+}
+
 func (w *fakeSettingsWindow) Close() {
 	w.close++
 	w.visible = false
@@ -106,8 +110,8 @@ func TestSettingsWindowLifecycle(t *testing.T) {
 	if created != 2 {
 		t.Fatalf("reopen created=%d, want 2", created)
 	}
-	if got := a.settingsForm.fontSize.Peek(); got != "13" {
-		t.Fatalf("recreated form font size = %q, want persisted default", got)
+	if got := a.settingsForm.fontSize.Peek(); got != "16" {
+		t.Fatalf("recreated form font size = %q, want 16", got)
 	}
 	a.destroySettingsWindow()
 	if win.destroy != 1 || a.settingsWin != nil {
@@ -390,5 +394,90 @@ func TestTransferSettingsResetRestoresDefaultsInDraft(t *testing.T) {
 		f.transferPacket.Peek() != "32 KiB" || f.transferCompat.Peek() != uiT750 ||
 		!f.transferResume.Peek() || f.transferRetention.Peek() != transferRetentionLabel(def.TempRetentionDays) {
 		t.Fatalf("reset transfer draft did not restore defaults: %+v", f)
+	}
+}
+
+func TestSettingsPageHidesScrollbarOnHover(t *testing.T) {
+	a := uiAppFixture(t)
+	a.loadSettingsForm()
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
+	defer tt.Close()
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 700, Y: 300})
+	tt.Frame()
+	img := tt.Image()
+	bg := img.At(10, 100)
+	// The scroll viewport's right gutter is x≈945..952. In the header area
+	// above the first card, it must remain the plain window background even
+	// while the pointer hovers over the settings content.
+	for x := 945; x <= 952; x++ {
+		for _, y := range []int{80, 90, 100, 110} {
+			if got := img.At(x, y); got != bg {
+				t.Fatalf("settings scrollbar painted at (%d,%d): got %v, want background %v", x, y, got, bg)
+			}
+		}
+	}
+}
+
+func TestSettingsGeneralCloseBehavior(t *testing.T) {
+	a := uiAppFixture(t)
+	a.loadSettingsForm()
+	if got := a.settingsForm.closeBehavior.Peek(); got != uiT1165 {
+		t.Fatalf("default close behavior label = %q, want %q", got, uiT1165)
+	}
+	if got := appSettings(a).CloseBehavior; got != model.CloseBehaviorQuit {
+		t.Fatalf("default close behavior = %q, want %q", got, model.CloseBehaviorQuit)
+	}
+
+	a.settingsTab.Set(0)
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	defer tt.Close()
+	if _, ok := tt.Find(uiT1164); !ok {
+		t.Fatalf("general settings page is missing close-behavior row: %v", tt.Texts())
+	}
+	if _, ok := tt.Find(uiT1167); !ok {
+		t.Fatalf("general settings page is missing close-behavior description: %v", tt.Texts())
+	}
+	trigger, ok := tt.AccessByRole(ui.RolePopUpButton, uiT1164)
+	if !ok {
+		t.Fatal("close-behavior selector has no accessible label")
+	}
+	tt.ClickAt(trigger.Bounds.Center())
+	tt.Frame()
+	if err := tt.Click(uiT1166); err != nil {
+		t.Fatalf("choose minimize-to-tray: %v", err)
+	}
+	tt.Frame()
+	if got := a.settingsForm.closeBehavior.Peek(); got != uiT1166 {
+		t.Fatalf("selected close behavior label = %q", got)
+	}
+	saveSettingsInTest(t, a)
+	if got := appSettings(a).CloseBehavior; got != model.CloseBehaviorTray {
+		t.Fatalf("saved close behavior = %q, want %q", got, model.CloseBehaviorTray)
+	}
+	a.loadSettingsForm()
+	if got := a.settingsForm.closeBehavior.Peek(); got != uiT1166 {
+		t.Fatalf("reloaded close behavior label = %q, want %q", got, uiT1166)
+	}
+}
+
+func TestSettingsDefaultTerminalFont(t *testing.T) {
+	a := uiAppFixture(t)
+	a.loadSettingsForm()
+	if got := a.settingsForm.fontFamily.Peek(); got != model.DefaultTerminalFontFamily {
+		t.Fatalf("default font family = %q, want %q", got, model.DefaultTerminalFontFamily)
+	}
+	if got := a.settingsForm.fontSize.Peek(); got != "16" {
+		t.Fatalf("default font size = %q, want 16", got)
+	}
+	a.settingsForm.fontSize.Set("18")
+	saveSettingsInTest(t, a)
+	if got := appSettings(a).FontSize; got != 18 {
+		t.Fatalf("saved font size = %v, want 18", got)
+	}
+	a.loadSettingsForm()
+	if got := a.settingsForm.fontSize.Peek(); got != "18" {
+		t.Fatalf("reloaded font size = %q, want 18", got)
 	}
 }

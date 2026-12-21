@@ -210,12 +210,12 @@ idle
 
 | ID | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|
-| HOSTKEY-001 | P0 | 首次遇到未知主机密钥时，系统必须在认证前显示算法、SHA-256 指纹和主机信息，并要求明确接受/拒绝。 | done | 集成截图 |
-| HOSTKEY-002 | P0 | 主机密钥与记录不匹配时，系统必须阻断连接并展示旧/新指纹，不得自动覆盖。 | done | 单测 |
+| HOSTKEY-001 | P0 | 首次遇到未知主机密钥时，系统必须在认证前弹框显示主机信息、算法和 SHA-256 指纹，并要求明确接受/拒绝。 | done | `TestDialUsesPersistentHostKeyStore`、`TestSplitPaneShowsHostKeyConfirmation` |
+| HOSTKEY-002 | P0 | 主机密钥与记录不匹配时，系统必须阻断连接并弹框展示已保存指纹与本次指纹；只有用户明确确认后才替换 known_hosts，MCP/AI 严格校验始终拒绝。 | done | `TestDialPromptsAndReplacesChangedHostKey`、`TestDialRejectsChangedHostKeyWithoutTouchingKnownHosts`、`TestChangedHostKeyDialogShowsOldAndNewFingerprints`、`TestYOLOHardBoundariesAndAudit` |
 | HOSTKEY-003 | P0 | known_hosts 路径为空或不可用时必须 fail-closed，禁止 `InsecureIgnoreHostKey`。 | done | 负向单测 |
 | HOSTKEY-004 | P0 | 接受新密钥后必须写入 OpenSSH 兼容格式，文件权限 `0600`。 | done | 文件断言 |
 | HOSTKEY-005 | P0 | 用户拒绝主机密钥时，系统必须关闭连接并在标签中保留可重试失败状态。 | done | 集成截图 + 单测 |
-| HOSTKEY-006 | P1 | 主机密钥提示出现时，用户仍应能操作其他标签。 | done | 每标签 `pendingHostKey(tabKey)` 内联提示；`TestHostKeyRequestsAreIsolatedPerTab` 验证两标签互不串扰 |
+| HOSTKEY-006 | P1 | 多个会话同时请求确认主机密钥时，系统必须按顺序逐条弹框处理，任一请求的确认/取消/关闭只影响对应会话，不得串扰；确认等待时间不得被 TCP 连接超时提前截断。 | done | `TestHostKeyRequestsAreIsolatedPerTab`、`TestHostKeyPromptsAreQueuedAcrossSessions`、`TestChangedHostKeyDialogCancelAndEscape`、`TestDialHostKeyConfirmationOutlivesConnectTimeout` |
 | HOSTKEY-007 | P1 | 系统必须提供已信任主机列表，支持查看、删除和变更对比。 | done | `hostkey.List/RemoveHost` + 总览右侧 `trustedHostsPage`（搜索、关联会话/分组、算法、指纹、刷新和确认删除）；`TestListAndRemoveHost`、`TestTrustedHostsPageGroupsMatchesSearchesAndDeletes`、`TestTrustedHostsColumnsUseRightPaneWithoutOverlap`、`TestTrustedHostsLongHostDoesNotOverlapSessionColumn` 及 `trusted-light/dark` 截图基线；指纹变化错误保留旧/新指纹 |
 
 补充：`openKnownHosts` 会容忍新版 OpenSSH 的未知算法行，跳过该行但继续严格校验受支持条目，避免一条未知算法导致所有主机不可用。
@@ -237,6 +237,7 @@ idle
 | TERM-011 | P1 | 系统必须支持字体族、字号、光标、闪烁、滚动回看和主题设置，并在新终端生效。 | done | `terminalx.Options` 映射全部字段；设置页可编辑；`TestOptionsMapping` |
 | TERM-012 | P1 | 程序通过 OSC 设置标题时，系统必须清洗控制字符后更新标签；手动重命名优先。 | done | `terminalTitleChanged` + `sanitizeTerminalTitle` + `ManualTitle`；`TestSanitizeTerminalTitle` |
 | TERM-013 | P1 | 系统必须支持选择即复制（默认开启）、可配置鼠标右键行为（默认展示菜单，可选右键即粘贴）和可配置内边距，且不破坏程序鼠标模式。 | done | `CopyOnSelect`、`RightClickAction` 与 Padding 已接入终端设置页并实时应用到已有终端；`TestOptionsMapSafeDefaults`、`TestTerminalSetRightClickPasteAppliesLive`、`TestSettingsTerminalMouseAndCopyOnSelect`；`TestTerminalRightClickReachesTrackingProgram` 验证程序鼠标模式的 SGR 序列 |
+| TERM-014 | P1 | 终端设置必须提供本地终端选择：应用必须按当前操作系统主动探测可用 shell（Unix 的 `$SHELL`、`PATH`、`/etc/shells`、bash/zsh/fish 等，Windows 的 PowerShell、Windows PowerShell、cmd、Git Bash），支持手动填写可执行文件路径；本地终端标签必须使用该配置，留空使用系统默认。 | done | `TestDetectUnixProbesEnvironmentPathAndShells`、`TestDetectWindowsFindsPowerShellCmdAndGitBash`、`TestLocalShellSettingsDetectionAndSelection`、`TestLocalShellSettingsManualPathAndValidation`、`TestConnectionManagerConnectedTerminalAndLocalShell` |
 | TERM-014 | P1 | 滚动缓冲达到上限时必须淘汰最旧内容，不得无限增长。 | done | `Settings.Scrollback` 已传入终端 |
 
 ### 2.7 标签与会话
@@ -263,6 +264,7 @@ idle
 | SET-004 | P0 | schema 版本不兼容时必须拒绝破坏性覆盖且不得修改数据库。 | done | bbolt 未来版本返回 `ErrFutureSchema` 且文件字节不变；`TestFutureSchemaRejectedWithoutModification`、`TestInvalidSchemaVersionRejectedWithoutModification` |
 | SET-005 | P1 | 系统必须支持设置重置和数据目录查看，且数据页只保留数据目录、密钥管理与恢复默认。 | done | `settingsDataPage` 三项入口；`TestSettingsDataPageOnlyKeepsDataKeyAndReset`、`TestSettingsWindowLifecycle`；导出/备份入口已移除 |
 | SET-006 | P1 | 系统必须提供快捷键自定义与冲突检测。 | done | `TestShortcutRecorderUpdatesSettingAndPersists`、`TestSaveSettingsRejectsDuplicateShortcutAndFallsBack`、`TestSettingsJSONCarriesShortcutOverrides` |
+| SET-007 | P1 | 用户必须可以在通用设置中选择关闭主窗口时直接退出应用或最小化到托盘；托盘菜单必须支持显示主窗口与退出应用；托盘不可用时必须回退为正常退出而不是隐藏窗口。 | done | `TestSettingsGeneralCloseBehavior`、`TestCloseToTrayInterceptsAndTrayMenuQuits`、`TestCloseToTrayFallsBackWhenTrayUnavailable`、`TestCloseBehaviorDirectAndQuittingDoNotIntercept` |
 
 ---
 

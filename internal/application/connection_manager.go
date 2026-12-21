@@ -532,10 +532,8 @@ func (m *ConnectionManager) dial(key string, attempt *dialAttempt) {
 		verifier = m.hostKeys.Verifier(key)
 	}
 	timeout := time.Duration(cfg.ConnectSecs) * time.Second
-	dialCtx, cancelDial := context.WithTimeout(attempt.ctx, timeout)
-	defer cancelDial()
 	start := time.Now()
-	conn, err := m.ssh.Dial(dialCtx, SSHRequest{
+	conn, err := m.ssh.Dial(attempt.ctx, SSHRequest{
 		Host:            host,
 		Password:        password,
 		Passphrase:      passphrase,
@@ -1050,9 +1048,13 @@ func (m *ConnectionManager) OpenLocalShell(key, tabKey string) error {
 	if m == nil || key == "" {
 		return errors.New("本地会话键为空")
 	}
+	cfg := m.settingsValue()
 	shellPath := "/bin/sh"
 	if m.shell != nil {
 		shellPath = m.shell.DefaultShell()
+	}
+	if configured := strings.TrimSpace(cfg.LocalShell); configured != "" {
+		shellPath = configured
 	}
 	m.mu.Lock()
 	if term := m.terms[key]; term != nil {
@@ -1068,7 +1070,6 @@ func (m *ConnectionManager) OpenLocalShell(key, tabKey string) error {
 	m.transients[key] = true
 	m.locals[key] = true
 	m.mu.Unlock()
-	cfg := m.settingsValue()
 	term, err := m.createTerminal(key, model.Host{}, nil, cfg, true, shellPath)
 	if err != nil {
 		m.emitState(ConnectionState{Key: key, TabKey: tabKey, Status: "failed", Err: err.Error()})
@@ -1143,6 +1144,8 @@ func ClassifySSHError(err error) string {
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
 		return "timeout"
+	case errors.Is(err, ErrHostKeyChanged), errors.Is(err, ErrHostKeyUnknown):
+		return "hostkey"
 	case strings.Contains(msg, "auth"):
 		return "auth"
 	case strings.Contains(msg, "host key"):

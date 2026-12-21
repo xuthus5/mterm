@@ -337,7 +337,9 @@ func dialClient(ctx context.Context, o DialOptions) (*ssh.Client, *ssh.Client, n
 			return nil, nil, nil, nil, fmt.Errorf("跳板机 %s: %w", jaddr, err)
 		}
 		_ = jumpAgent
-		nc, err := jc.Dial("tcp", addr)
+		dialCtx, cancelDial := context.WithTimeout(ctx, o.Timeout)
+		nc, err := jc.DialContext(dialCtx, "tcp", addr)
+		cancelDial()
 		if err != nil {
 			jc.Close()
 			if jumpAC != nil {
@@ -345,6 +347,7 @@ func dialClient(ctx context.Context, o DialOptions) (*ssh.Client, *ssh.Client, n
 			}
 			return nil, nil, nil, nil, fmt.Errorf("连接目标 %s: %w", addr, err)
 		}
+		_ = nc.SetDeadline(time.Now().Add(o.Timeout))
 		cfg, ac, ag, err := clientConfig(o)
 		if err != nil {
 			nc.Close()
@@ -354,6 +357,7 @@ func dialClient(ctx context.Context, o DialOptions) (*ssh.Client, *ssh.Client, n
 			}
 			return nil, nil, nil, nil, err
 		}
+		cfg.HostKeyCallback = withHostKeyPromptDeadline(nc, o.HostKey, o.Timeout)
 		if jumpAC != nil {
 			_ = jumpAC.Close()
 		}
@@ -366,6 +370,7 @@ func dialClient(ctx context.Context, o DialOptions) (*ssh.Client, *ssh.Client, n
 			}
 			return nil, nil, nil, nil, fmt.Errorf("SSH 握手 %s: %w", addr, err)
 		}
+		_ = nc.SetDeadline(time.Time{})
 		return ssh.NewClient(c, chans, reqs), jc, ac, ag, nil
 	}
 	client, ac, ag, err := dialDirect(ctx, addr, o)
@@ -389,6 +394,7 @@ func dialDirect(ctx context.Context, addr string, o DialOptions) (*ssh.Client, n
 		}
 		return nil, nil, nil, err
 	}
+	cfg.HostKeyCallback = withHostKeyPromptDeadline(nc, o.HostKey, o.Timeout)
 	c, chans, reqs, err := ssh.NewClientConn(nc, addr, cfg)
 	if err != nil {
 		nc.Close()
@@ -411,11 +417,13 @@ func dialOne(ctx context.Context, host model.Host, o DialOptions) (*ssh.Client, 
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	_ = nc.SetDeadline(time.Now().Add(o.Timeout))
 	cfg, ac, ag, err := clientConfigFor(host, o)
 	if err != nil {
 		nc.Close()
 		return nil, nil, nil, nil, err
 	}
+	cfg.HostKeyCallback = withHostKeyPromptDeadline(nc, o.HostKey, o.Timeout)
 	c, chans, reqs, err := ssh.NewClientConn(nc, addr, cfg)
 	if err != nil {
 		nc.Close()
@@ -424,7 +432,28 @@ func dialOne(ctx context.Context, host model.Host, o DialOptions) (*ssh.Client, 
 		}
 		return nil, nil, nil, nil, err
 	}
+	_ = nc.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nc, ac, ag, nil
+}
+
+const hostKeyPromptGrace = 2*time.Minute + 30*time.Second
+
+// withHostKeyPromptDeadline gives interactive host-key confirmation its own
+// bounded window instead of consuming the TCP connect timeout. Once the
+// callback returns, the remaining handshake/auth gets a fresh connect timeout.
+func withHostKeyPromptDeadline(nc net.Conn, callback ssh.HostKeyCallback, timeout time.Duration) ssh.HostKeyCallback {
+	if nc == nil || callback == nil {
+		return callback
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		_ = nc.SetDeadline(time.Now().Add(hostKeyPromptGrace))
+		err := callback(hostname, remote, key)
+		_ = nc.SetDeadline(time.Now().Add(timeout))
+		return err
+	}
 }
 
 func clientConfig(o DialOptions) (*ssh.ClientConfig, net.Conn, agent.Agent, error) {

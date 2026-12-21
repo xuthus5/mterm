@@ -34,11 +34,13 @@ type settingsUIDTO struct {
 	Collapsed      bool    `json:"collapsed"`
 	Nav            int     `json:"nav"`
 	ReduceMotion   bool    `json:"reduceMotion"`
+	CloseBehavior  string  `json:"closeBehavior"`
 }
 
 type settingsTerminalDTO struct {
 	FontFamily            string  `json:"fontFamily"`
 	FontSize              float32 `json:"fontSize"`
+	LocalShell            string  `json:"localShell,omitempty"`
 	Scrollback            int     `json:"scrollback"`
 	CursorStyle           string  `json:"cursorStyle"`
 	CursorBlink           bool    `json:"cursorBlink"`
@@ -76,10 +78,11 @@ func defaultSettingsGroups() map[string]any {
 		settingsUI: settingsUIDTO{
 			ThemePreset: s.ThemePreset, Dark: s.Dark, SideWidth: s.SideWidth,
 			FilePanelWidth: s.FilePanelWidth, Collapsed: s.Collapsed, Nav: s.Nav,
-			ReduceMotion: s.ReduceMotion,
+			ReduceMotion: s.ReduceMotion, CloseBehavior: s.CloseBehavior,
 		},
 		settingsTerminal: settingsTerminalDTO{
 			FontFamily: s.FontFamily, FontSize: s.FontSize, Scrollback: s.Scrollback,
+			LocalShell:  s.LocalShell,
 			CursorStyle: s.CursorStyle, CursorBlink: s.CursorBlink, PaddingX: s.PaddingX,
 			PaddingY: s.PaddingY, CopyOnSelect: s.CopyOnSelect, RightClickAction: s.RightClickAction,
 			TerminalConfigVersion: s.TerminalConfigVersion,
@@ -114,10 +117,11 @@ func encodeSettingsGroups(v model.Settings) (map[string][]byte, error) {
 	dto[settingsUI] = settingsUIDTO{
 		ThemePreset: v.ThemePreset, Dark: v.Dark, SideWidth: v.SideWidth,
 		FilePanelWidth: v.FilePanelWidth, Collapsed: v.Collapsed, Nav: v.Nav,
-		ReduceMotion: v.ReduceMotion,
+		ReduceMotion: v.ReduceMotion, CloseBehavior: v.CloseBehavior,
 	}
 	dto[settingsTerminal] = settingsTerminalDTO{
 		FontFamily: v.FontFamily, FontSize: v.FontSize, Scrollback: v.Scrollback,
+		LocalShell:  v.LocalShell,
 		CursorStyle: v.CursorStyle, CursorBlink: v.CursorBlink, PaddingX: v.PaddingX,
 		PaddingY: v.PaddingY, CopyOnSelect: v.CopyOnSelect, RightClickAction: v.RightClickAction,
 		TerminalConfigVersion: v.TerminalConfigVersion,
@@ -213,10 +217,11 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	ui := settingsUIDTO{
 		ThemePreset: s.ThemePreset, Dark: s.Dark, SideWidth: s.SideWidth,
 		FilePanelWidth: s.FilePanelWidth, Collapsed: s.Collapsed, Nav: s.Nav,
-		ReduceMotion: s.ReduceMotion,
+		ReduceMotion: s.ReduceMotion, CloseBehavior: s.CloseBehavior,
 	}
 	terminal := settingsTerminalDTO{
 		FontFamily: s.FontFamily, FontSize: s.FontSize, Scrollback: s.Scrollback,
+		LocalShell:  s.LocalShell,
 		CursorStyle: s.CursorStyle, CursorBlink: s.CursorBlink, PaddingX: s.PaddingX,
 		PaddingY: s.PaddingY, CopyOnSelect: s.CopyOnSelect, RightClickAction: s.RightClickAction,
 		TerminalConfigVersion: s.TerminalConfigVersion,
@@ -284,8 +289,8 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	out := model.Settings{
 		ThemePreset: ui.ThemePreset, Dark: ui.Dark, SideWidth: ui.SideWidth,
 		FilePanelWidth: ui.FilePanelWidth, Collapsed: ui.Collapsed, Nav: ui.Nav,
-		ReduceMotion: ui.ReduceMotion,
-		FontFamily:   terminal.FontFamily, FontSize: terminal.FontSize,
+		ReduceMotion: ui.ReduceMotion, CloseBehavior: ui.CloseBehavior,
+		FontFamily: terminal.FontFamily, FontSize: terminal.FontSize, LocalShell: terminal.LocalShell,
 		Scrollback: terminal.Scrollback, CursorStyle: terminal.CursorStyle,
 		CursorBlink: terminal.CursorBlink, PaddingX: terminal.PaddingX, PaddingY: terminal.PaddingY,
 		CopyOnSelect: terminal.CopyOnSelect, RightClickAction: terminal.RightClickAction,

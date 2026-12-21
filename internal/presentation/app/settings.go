@@ -17,6 +17,8 @@ import (
 type settingsForm struct {
 	fontFamily          *ui.Signal[string]
 	fontSize            *ui.Signal[string]
+	localShellOption    *ui.Signal[string]
+	localShellPath      *ui.Signal[string]
 	scrollback          *ui.Signal[string]
 	keepalive           *ui.Signal[string]
 	connectSecs         *ui.Signal[string]
@@ -34,6 +36,7 @@ type settingsForm struct {
 	keepaliveFail       *ui.Signal[string]
 	confirmAll          *ui.Signal[bool]
 	reduceMotion        *ui.Signal[bool]
+	closeBehavior       *ui.Signal[string]
 	agentForward        *ui.Signal[bool]
 	history             *ui.Signal[bool]
 	transferStall       *ui.Signal[string]
@@ -57,7 +60,9 @@ type settingsForm struct {
 func newSettingsForm() *settingsForm {
 	f := &settingsForm{
 		fontFamily:          ui.NewSignal(""),
-		fontSize:            ui.NewSignal("13"),
+		fontSize:            ui.NewSignal(fmt.Sprint(model.DefaultSettings().FontSize)),
+		localShellOption:    ui.NewSignal(uiT1170),
+		localShellPath:      ui.NewSignal(""),
 		scrollback:          ui.NewSignal("10485760"),
 		keepalive:           ui.NewSignal("30"),
 		connectSecs:         ui.NewSignal("15"),
@@ -75,6 +80,7 @@ func newSettingsForm() *settingsForm {
 		keepaliveFail:       ui.NewSignal("3"),
 		confirmAll:          ui.NewSignal(true),
 		reduceMotion:        ui.NewSignal(false),
+		closeBehavior:       ui.NewSignal(closeBehaviorLabel(model.CloseBehaviorQuit)),
 		agentForward:        ui.NewSignal(false),
 		history:             ui.NewSignal(false),
 		transferStall:       ui.NewSignal("300"),
@@ -105,6 +111,7 @@ func (a *app) loadSettingsForm() {
 	f := a.settingsForm
 	f.fontFamily.Set(s.FontFamily)
 	f.fontSize.Set(fmt.Sprint(s.FontSize))
+	a.loadLocalShellForm(s)
 	f.scrollback.Set(fmt.Sprint(s.Scrollback))
 	f.keepalive.Set(fmt.Sprint(s.KeepaliveSecs))
 	f.connectSecs.Set(fmt.Sprint(s.ConnectSecs))
@@ -124,6 +131,7 @@ func (a *app) loadSettingsForm() {
 	f.agentForward.Set(s.AgentForwarding)
 	f.history.Set(s.HistoryEnabled)
 	f.reduceMotion.Set(s.ReduceMotion)
+	f.closeBehavior.Set(closeBehaviorLabel(s.CloseBehavior))
 	a.loadTransferForm(s.Transfer)
 	km, _ := keymap.Resolve(s.Shortcuts, nil)
 	for _, b := range keymap.Defaults() {
@@ -349,7 +357,13 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	if s.FontFamily == "" {
 		s.FontFamily = model.DefaultSettings().FontFamily
 	}
-	s.FontSize = float32(intValue(f.fontSize, 13, 8, 40))
+	s.FontSize = float32(intValue(f.fontSize, int(model.DefaultSettings().FontSize), 8, 40))
+	localShell, ok := a.localShellFromForm()
+	if !ok {
+		a.toast(uiT1178)
+		return
+	}
+	s.LocalShell = localShell
 	s.Scrollback = intValue(f.scrollback, 10<<20, 1, 1<<30)
 	s.KeepaliveSecs = intValue(f.keepalive, 30, 0, 600)
 	s.ConnectSecs = intValue(f.connectSecs, 15, 3, 120)
@@ -376,6 +390,7 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	s.AgentForwarding = f.agentForward.Peek()
 	s.HistoryEnabled = f.history.Peek()
 	s.ReduceMotion = f.reduceMotion.Peek()
+	s.CloseBehavior = closeBehaviorMode(f.closeBehavior.Peek())
 	t := s.Transfer
 	if t.ConfigVersion == 0 {
 		t = model.DefaultTransferSettings()
@@ -425,6 +440,7 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 		ui.Current().Toast(err.Error())
 		return
 	}
+	a.syncTrayForCloseBehavior(s.CloseBehavior)
 	a.dark.Set(s.Dark)
 	a.sideW.Set(s.SideWidth)
 	a.filePanelW.Set(s.FilePanelWidth)
@@ -490,6 +506,22 @@ func parseRightClickAction(label string) string {
 	return model.RightClickMenu
 }
 
+func closeBehaviorOptions() []string { return []string{uiT1165, uiT1166} }
+
+func closeBehaviorLabel(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), model.CloseBehaviorTray) {
+		return uiT1166
+	}
+	return uiT1165
+}
+
+func closeBehaviorMode(label string) string {
+	if strings.TrimSpace(label) == uiT1166 || strings.EqualFold(strings.TrimSpace(label), model.CloseBehaviorTray) {
+		return model.CloseBehaviorTray
+	}
+	return model.CloseBehaviorQuit
+}
+
 func rightClickAction(s model.Settings) terminalRightClickAlias {
 	if s.RightClickAction == model.RightClickPaste {
 		return terminalRightClickPaste
@@ -521,6 +553,7 @@ type terminalRightClickAlias = terminalRightClickImpl
 type settingsWindowHandle interface {
 	Show()
 	Focus()
+	Hide()
 	Close()
 	Destroy()
 	IsMinimized() bool
@@ -555,6 +588,12 @@ func (a *app) closeSettingsWindow() {
 	a.resetOpen.Set(false)
 	if win != nil {
 		win.Close()
+	}
+}
+
+func (a *app) hideSettingsWindow() {
+	if a != nil && a.settingsWin != nil {
+		a.settingsWin.Hide()
 	}
 }
 
@@ -641,7 +680,7 @@ func (a *app) settingsNavigation() {
 
 func (a *app) settingsPages() {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Scrollbars(false).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 2, 20, 0), s.Gap(24)).Children(func() {
 				ui.Dynamic(func() {
 					switch a.settingsTab.Get() {
@@ -776,6 +815,13 @@ func (a *app) settingsGeneralPage() {
 	settingsSection(uiT461, uiT462,
 		settingsRowView{label: uiT078, description: uiT499, control: func() { ui.Switch(f.reduceMotion, "") }},
 		settingsRowView{label: uiT069, description: uiT498, control: func() { ui.Switch(f.confirmAll, "") }},
+		settingsRowView{
+			label:       uiT1164,
+			description: uiT1167,
+			control: func() {
+				ui.Select(f.closeBehavior, closeBehaviorOptions()).Label(uiT1164).Style(s.Width(180), s.Height(32))
+			},
+		},
 	)()
 	settingsSection(uiT463, uiT464,
 		settingsRowView{
@@ -798,6 +844,7 @@ func (a *app) settingsGeneralPage() {
 func (a *app) settingsTerminalPage() {
 	f := a.settingsForm
 	settingsPageHeader(uiT451, uiT452)()
+	a.localShellSettingsSection()
 	settingsSection(uiT465, uiT466,
 		settingsRowView{
 			label:       uiT265,
@@ -1116,6 +1163,7 @@ func (a *app) resetSettings() {
 	a.collapsed.Set(s.Collapsed)
 	a.nav.Set(s.Nav)
 	a.applyTheme()
+	a.syncTrayForCloseBehavior(s.CloseBehavior)
 	a.loadSettingsForm()
 	a.applyTerminalSettings(s)
 	a.refreshAIStatus()

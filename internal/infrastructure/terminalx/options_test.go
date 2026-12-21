@@ -10,7 +10,11 @@ import (
 )
 
 func TestOptionsMapSafeDefaults(t *testing.T) {
-	opts := Options(Policy{Settings: model.DefaultSettings()})
+	s := model.DefaultSettings()
+	opts := Options(Policy{Settings: s, Font: terminal.Font{Family: s.FontFamily, Size: s.FontSize}})
+	if opts.Font.Family != s.FontFamily || opts.Font.Size != s.FontSize {
+		t.Fatalf("font mapping = %+v, want %s %.0f", opts.Font, s.FontFamily, s.FontSize)
+	}
 	if opts.NoClipboardWrite != true {
 		t.Fatal("OSC 52 writes must be denied by default")
 	}

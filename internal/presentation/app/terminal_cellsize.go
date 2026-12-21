@@ -18,7 +18,7 @@ func terminalCellSize(settings model.Settings) (width, height int) {
 	}
 	size := settings.FontSize
 	if size <= 0 {
-		size = 13
+		size = model.DefaultSettings().FontSize
 	}
 	font := ui.Font{Family: family, Size: size, Weight: 400}
 	advance := float32(0)

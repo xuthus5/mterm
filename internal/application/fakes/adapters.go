@@ -335,13 +335,20 @@ func (f SecretPrompterFunc) PromptSecret(ctx context.Context, sessionKey, kind, 
 }
 
 // Shell implements ShellPort.
-type Shell struct{ Path string }
+type Shell struct {
+	Path       string
+	Candidates []application.LocalShellCandidate
+}
 
 func (s Shell) DefaultShell() string {
 	if s.Path != "" {
 		return s.Path
 	}
 	return "/bin/sh"
+}
+
+func (s Shell) DetectShells() []application.LocalShellCandidate {
+	return append([]application.LocalShellCandidate(nil), s.Candidates...)
 }
 
 // Terminal is a deterministic application.Terminal fake.

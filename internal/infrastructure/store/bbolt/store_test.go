@@ -97,6 +97,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	cfg.FilePanelWidth = 480
 	cfg.Nav = 2
 	cfg.FontSize = 15
+	cfg.LocalShell = "/usr/bin/zsh"
 	cfg.Scrollback = 1 << 21
 	cfg.CopyOnSelect = false
 	cfg.RightClickAction = model.RightClickPaste
@@ -104,6 +105,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	cfg.Reconnect = true
 	cfg.HistoryEnabled = true
 	cfg.ReduceMotion = true
+	cfg.CloseBehavior = model.CloseBehaviorTray
 	cfg.Shortcuts = map[string]string{"terminal.copy": "Ctrl+Alt+c"}
 	cfg.Transfer.NoProgressSecs = 0
 	cfg.Transfer.MaxRetries = 6
@@ -146,7 +148,9 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	invalid := model.DefaultSettings()
 	invalid.SideWidth = 1
 	invalid.FontSize = 200
+	invalid.LocalShell = "bad\x00shell"
 	invalid.RightClickAction = "invalid"
+	invalid.CloseBehavior = "invalid"
 	invalid.Transfer.MaxRetries = 99
 	if err := reopened.SaveSettings(invalid); err != nil {
 		t.Fatal(err)
@@ -156,7 +160,9 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 		t.Fatal(err)
 	}
 	def := model.DefaultSettings()
-	if fixed.SideWidth != def.SideWidth || fixed.FontSize != def.FontSize || fixed.RightClickAction != def.RightClickAction || fixed.Transfer.MaxRetries != def.Transfer.MaxRetries {
+	if fixed.SideWidth != def.SideWidth || fixed.FontSize != def.FontSize || fixed.LocalShell != def.LocalShell ||
+		fixed.RightClickAction != def.RightClickAction ||
+		fixed.CloseBehavior != def.CloseBehavior || fixed.Transfer.MaxRetries != def.Transfer.MaxRetries {
 		t.Fatalf("invalid settings were not normalized: %+v", fixed)
 	}
 	if len(reopened.Warnings()) == 0 {

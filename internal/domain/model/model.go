@@ -113,6 +113,7 @@ type Settings struct {
 	Nav              int     `json:"nav"`
 	FontFamily       string  `json:"fontFamily"`
 	FontSize         float32 `json:"fontSize"`
+	LocalShell       string  `json:"localShell,omitempty"`
 	Scrollback       int     `json:"scrollback"`
 	KeepaliveSecs    int     `json:"keepaliveSecs"`
 	Reconnect        bool    `json:"reconnect"`
@@ -135,6 +136,7 @@ type Settings struct {
 	AgentForwarding       bool              `json:"agentForwarding"`
 	HistoryEnabled        bool              `json:"historyEnabled"`
 	ReduceMotion          bool              `json:"reduceMotion"`
+	CloseBehavior         string            `json:"closeBehavior"`
 	Shortcuts             map[string]string `json:"shortcuts,omitempty"`
 	Transfer              TransferSettings  `json:"transfer"`
 	AI                    AISettings        `json:"ai"`
@@ -209,6 +211,26 @@ const (
 	RightClickPaste = "paste"
 )
 
+const (
+	// CloseBehaviorQuit closes the main window and exits the application.
+	CloseBehaviorQuit = "quit"
+	// CloseBehaviorTray hides the main window and keeps the app running in
+	// the system tray.
+	CloseBehaviorTray = "tray"
+)
+
+const (
+	// DefaultTerminalFontFamily is the default terminal font stack used for
+	// new installations and reset settings.
+	DefaultTerminalFontFamily = "Consolas,'Courier New','Droid Sans Mono', monospace"
+	// DefaultTerminalFontSize is the default terminal font size in DIPs.
+	DefaultTerminalFontSize = 16
+
+	terminalConfigVersion    = 2
+	legacyTerminalFontFamily = "JetBrains Mono"
+	legacyTerminalFontSize   = 13
+)
+
 // DefaultSettings returns the settings a new install starts with.
 func DefaultSettings() Settings {
 	return Settings{
@@ -217,8 +239,9 @@ func DefaultSettings() Settings {
 		SideWidth:             240,
 		FilePanelWidth:        360,
 		Nav:                   1,
-		FontFamily:            "JetBrains Mono",
-		FontSize:              13,
+		FontFamily:            DefaultTerminalFontFamily,
+		FontSize:              DefaultTerminalFontSize,
+		LocalShell:            "",
 		Scrollback:            10 << 20,
 		KeepaliveSecs:         30,
 		Reconnect:             false,
@@ -229,7 +252,7 @@ func DefaultSettings() Settings {
 		PaddingY:              4,
 		CopyOnSelect:          true,
 		RightClickAction:      RightClickMenu,
-		TerminalConfigVersion: 1,
+		TerminalConfigVersion: terminalConfigVersion,
 		OSC52Write:            OSC52Deny,
 		OSC52Read:             OSC52Deny,
 		ConfirmCloseAll:       true,
@@ -239,6 +262,7 @@ func DefaultSettings() Settings {
 		AgentForwarding:       false,
 		HistoryEnabled:        false,
 		ReduceMotion:          false,
+		CloseBehavior:         CloseBehaviorQuit,
 		Shortcuts:             map[string]string{},
 		Transfer:              DefaultTransferSettings(),
 		AI:                    DefaultAISettings(),

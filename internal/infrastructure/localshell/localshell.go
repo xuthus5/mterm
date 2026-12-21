@@ -21,16 +21,14 @@ var (
 	ErrNoShell = errors.New("找不到本地 shell")
 )
 
-// DefaultShell returns the shell mterm should launch for a local terminal:
-// the user's $SHELL, then $COMSPEC on Windows, falling back to /bin/sh.
+// DefaultShell returns the shell mterm should launch for a local terminal.
+// The platform probes its own environment default before falling back to a
+// guaranteed system shell.
 func DefaultShell() string {
-	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
+	if shell := strings.TrimSpace(environmentDefaultShell()); shell != "" {
 		return shell
 	}
-	if shell := strings.TrimSpace(os.Getenv("COMSPEC")); shell != "" {
-		return shell
-	}
-	return "/bin/sh"
+	return platformDefaultShell()
 }
 
 // Options configures a local shell.

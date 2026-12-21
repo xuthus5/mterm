@@ -396,9 +396,53 @@ func TestHostKeyServiceConfirmsAndAddsUnknownKey(t *testing.T) {
 	if confirmed != 1 || len(f.hostKeys.Entries) != 1 {
 		t.Fatalf("confirmed=%d entries=%+v", confirmed, f.hostKeys.Entries)
 	}
+
+	old := model.TrustedHostEntry{Host: "host", Type: "ssh-ed25519", Fingerprint: "SHA256:old"}
+	f.hostKeys.Entries = []model.TrustedHostEntry{old}
 	f.hostKeys.Status = model.HostKeyChanged
-	if err := f.services.HostKeys.Verify(context.Background(), "h1", "host:22", key); err == nil {
-		t.Fatal("changed host key accepted")
+	var changedPrompt HostKeyPrompt
+	f.services.HostKeys.SetConfirmer(fakes.HostKeyConfirmerFunc(func(_ context.Context, prompt HostKeyPrompt) (bool, error) {
+		changedPrompt = prompt
+		return true, nil
+	}))
+	newKey := model.HostKeyMaterial{Type: "ssh-ed25519", Fingerprint: "SHA256:new", Raw: []byte("new-key")}
+	if err := f.services.HostKeys.Verify(context.Background(), "h1", "host:22", newKey); err != nil {
+		t.Fatalf("confirmed changed host key: %v", err)
+	}
+	if changedPrompt.Status != model.HostKeyChanged || changedPrompt.Host != "host:22" ||
+		changedPrompt.Type != newKey.Type || changedPrompt.Fingerprint != newKey.Fingerprint ||
+		len(changedPrompt.Known) != 1 || changedPrompt.Known[0].Fingerprint != old.Fingerprint {
+		t.Fatalf("changed host-key prompt = %+v", changedPrompt)
+	}
+	if len(f.hostKeys.Entries) != 1 || f.hostKeys.Entries[0].Fingerprint != newKey.Fingerprint {
+		t.Fatalf("changed host key did not replace old entry: %+v", f.hostKeys.Entries)
+	}
+
+	f.hostKeys.Entries = []model.TrustedHostEntry{old}
+	f.services.HostKeys.SetConfirmer(fakes.HostKeyConfirmerFunc(func(context.Context, HostKeyPrompt) (bool, error) {
+		return false, nil
+	}))
+	if err := f.services.HostKeys.Verify(context.Background(), "h1", "host:22", newKey); !errors.Is(err, ErrHostKeyChanged) {
+		t.Fatalf("rejected changed host key error = %v, want ErrHostKeyChanged", err)
+	}
+	if len(f.hostKeys.Entries) != 1 || f.hostKeys.Entries[0].Fingerprint != old.Fingerprint {
+		t.Fatalf("rejected changed host key modified entries: %+v", f.hostKeys.Entries)
+	}
+
+	strictPrompted := false
+	f.services.HostKeys.SetConfirmer(fakes.HostKeyConfirmerFunc(func(context.Context, HostKeyPrompt) (bool, error) {
+		strictPrompted = true
+		return true, nil
+	}))
+	if err := f.services.HostKeys.StrictVerifier("ai").Verify(context.Background(), "host:22", newKey); !errors.Is(err, ErrHostKeyChanged) {
+		t.Fatalf("strict changed host key error = %v", err)
+	}
+	f.hostKeys.Status = model.HostKeyUnknown
+	if err := f.services.HostKeys.StrictVerifier("ai").Verify(context.Background(), "host:22", newKey); !errors.Is(err, ErrHostKeyUnknown) {
+		t.Fatalf("strict unknown host key error = %v", err)
+	}
+	if strictPrompted {
+		t.Fatal("strict verifier prompted for a changed or unknown host key")
 	}
 }
 
@@ -711,6 +755,20 @@ func TestConnectionManagerConnectedTerminalAndLocalShell(t *testing.T) {
 	}
 	if f.services.Connections.State("local-1").Status != "connected" {
 		t.Fatalf("local shell state = %+v", f.services.Connections.State("local-1"))
+	}
+	if len(f.terminals.Created) != 2 || len(f.terminals.Created[1].Command) != 1 || f.terminals.Created[1].Command[0] != "/bin/sh" {
+		t.Fatalf("default local shell command = %+v", f.terminals.Created)
+	}
+	cfg := model.DefaultSettings()
+	cfg.LocalShell = "/opt/custom/zsh"
+	if err := f.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.services.Connections.OpenLocalShell("local-2", "local-2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.terminals.Created) != 3 || len(f.terminals.Created[2].Command) != 1 || f.terminals.Created[2].Command[0] != "/opt/custom/zsh" {
+		t.Fatalf("configured local shell command = %+v", f.terminals.Created)
 	}
 	f.services.Connections.CloseAll()
 	f.services.Connections.Wait()

@@ -101,6 +101,13 @@ type app struct {
 	buildInfo              buildinfo.Info
 	openURL                func(string)
 	showToast              func(string)
+	newTray                func(mygo.TrayOptions) (appTray, error)
+	quitApp                func()
+	trayMu                 sync.Mutex
+	tray                   appTray
+	quitting               bool
+	localShells            []application.LocalShellCandidate
+	localShellDefault      string
 	sideW                  *ui.Signal[float32]
 	collapsed              *ui.Signal[bool]
 	nav                    *ui.Signal[int] // 0 overview, 1 sessions, 2 macros
@@ -194,6 +201,7 @@ type app struct {
 	termViews              map[string]ui.Element
 	hkPrompt               *ui.Signal[*hostKeyRequest]
 	hostKeys               map[string]*hostKeyRequest
+	hostKeyQueue           []*hostKeyRequest
 	prompt                 *ui.Signal[*promptRequest]
 	promptVal              *ui.Signal[string]
 	startupErr             *ui.Signal[string]
@@ -294,10 +302,13 @@ type hostForm struct {
 }
 
 type hostKeyRequest struct {
-	host   string
-	key    model.HostKeyMaterial
-	tabKey string
-	result chan bool
+	host     string
+	key      model.HostKeyMaterial
+	tabKey   string
+	status   model.HostKeyStatus
+	known    []model.TrustedHostEntry
+	result   chan bool
+	answered bool
 }
 
 type promptRequest struct {
@@ -1334,7 +1345,21 @@ func (a *app) pendingHostKey(tabKey string) *hostKeyRequest {
 	return a.hostKeys[tabKey]
 }
 
-func (a *app) answerHostKey(req *hostKeyRequest, ok bool) {
+func (a *app) enqueueHostKeyRequest(req *hostKeyRequest) {
+	if req == nil {
+		return
+	}
+	a.mu.Lock()
+	a.hostKeys[req.tabKey] = req
+	a.hostKeyQueue = append(a.hostKeyQueue, req)
+	a.mu.Unlock()
+	a.onMain(func() {
+		a.showNextHostKeyPrompt()
+		a.rev.Set(a.rev.Peek() + 1)
+	})
+}
+
+func (a *app) removeHostKeyRequest(req *hostKeyRequest) {
 	if req == nil {
 		return
 	}
@@ -1342,10 +1367,57 @@ func (a *app) answerHostKey(req *hostKeyRequest, ok bool) {
 	if a.hostKeys[req.tabKey] == req {
 		delete(a.hostKeys, req.tabKey)
 	}
+	if len(a.hostKeyQueue) > 0 {
+		kept := a.hostKeyQueue[:0]
+		for _, item := range a.hostKeyQueue {
+			if item != req {
+				kept = append(kept, item)
+			}
+		}
+		a.hostKeyQueue = kept
+	}
 	a.mu.Unlock()
+}
+
+func (a *app) showNextHostKeyPrompt() {
+	if a == nil || a.hkPrompt == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.hkPrompt.Peek() != nil || len(a.hostKeyQueue) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	next := a.hostKeyQueue[0]
+	a.mu.Unlock()
+	a.hkPrompt.Set(next)
+	if a.win != nil {
+		if a.win.IsMinimized() {
+			a.win.Restore()
+		}
+		a.win.Show()
+		a.win.Focus()
+	}
+}
+
+func (a *app) answerHostKey(req *hostKeyRequest, ok bool) {
+	if req == nil {
+		return
+	}
+	a.mu.Lock()
+	if req.answered {
+		a.mu.Unlock()
+		return
+	}
+	req.answered = true
+	a.mu.Unlock()
+	a.removeHostKeyRequest(req)
 	select {
 	case req.result <- ok:
 	default:
+	}
+	if a.hkPrompt != nil && a.hkPrompt.Peek() == req {
+		a.hkPrompt.Set(nil)
 	}
 	a.rev.Set(a.rev.Peek() + 1)
 }
@@ -2607,22 +2679,6 @@ func (a *app) connectingState(name, key string) {
 		ui.Icon(iconServer).Style(s.Width(34), s.Height(34), s.TextColor(s.Palette.Warning))
 		ui.Text(uiT257 + name).Style(s.Of(s.FontSize(15), s.FontWeight(s.Medium)))
 		ui.Text(uiT174).Style(muted12)
-		if req := a.pendingHostKey(key); req != nil {
-			ui.Column().Style(s.Width(500), s.Padding(14), s.Gap(8), s.Radius(8), s.Background(s.Palette.Surface),
-				s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-				ui.Text(uiT285).Style(bold14)
-				ui.Text(req.host).Style(listCellStyle(s.Width(s.Fill), s.MinWidth(0), mono,
-					s.FontSize(11), s.TextColor(s.Palette.Text))).Tooltip(req.host)
-				fingerprint := req.key.Type + "  " + req.key.Fingerprint
-				ui.Text(fingerprint).Style(listCellStyle(s.Width(s.Fill), s.MinWidth(0), mono,
-					s.FontSize(10), s.TextColor(s.Palette.TextMuted))).Tooltip(fingerprint)
-				ui.Text(uiT336).Style(muted12)
-				ui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8)).Children(func() {
-					a.outlineButton(uiT209, func() { a.answerHostKey(req, false) })
-					ui.PrimaryButton(uiT054).OnClick(func() { a.answerHostKey(req, true) })
-				})
-			})
-		}
 		a.outlineButton(uiT100, func() {
 			a.cancelAttempt(key)
 			a.setTabStatus(key, "failed", uiT162)
@@ -3159,6 +3215,11 @@ func (a *app) view(win *mygo.Window) {
 			a.closeSearch()
 		}
 	})
+	ui.Watch(func() *hostKeyRequest { return a.hkPrompt.Get() }, func(cur, prev *hostKeyRequest) {
+		if prev != nil && cur == nil {
+			a.answerHostKey(prev, false)
+		}
+	})
 	// Window-level theming keeps native UI and the running terminals in
 	// sync without taking the global app appearance lock from an event
 	// handler, which stalls in the Tester and adds no value with a custom
@@ -3203,6 +3264,7 @@ func (a *app) view(win *mygo.Window) {
 	a.tunnelStartConfirmDialog()
 	a.filePanelDialog()
 	a.aiApprovalDialog()
+	a.hostKeyDialog()
 }
 
 func (a *app) clipboardDialog() {
@@ -3281,13 +3343,7 @@ func Run(factory DependencyFactory) error {
 	}
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		a.onMain(func() {
-			if a.win != nil {
-				if a.win.IsMinimized() {
-					a.win.Restore()
-				}
-				a.win.Show()
-				a.win.Focus()
-			}
+			a.showMainWindow()
 			for _, arg := range args {
 				if !strings.HasPrefix(arg, "-") {
 					a.initialHost = arg
@@ -3298,6 +3354,13 @@ func Run(factory DependencyFactory) error {
 		})
 	})
 	mygo.App.WhenReady(func() {
+		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.setQuitting(true) })
+		mygo.App.OnQuitCanceled(func() { a.setQuitting(false) })
+		mygo.App.OnActivate(func(hasVisibleWindows bool) {
+			if !hasVisibleWindows {
+				a.onMain(a.showMainWindow)
+			}
+		})
 		a.newSettingsWin = a.newNativeSettingsWindow
 		deps, err := factory()
 		if err != nil {
@@ -3334,6 +3397,10 @@ func Run(factory DependencyFactory) error {
 			}),
 		})
 		a.win = win
+		win.OnClose(func(e *mygo.CloseEvent) {
+			a.handleMainWindowClose(e.PreventDefault, func() { win.Hide() })
+		})
+		a.syncTrayForCloseBehavior(a.settings().CloseBehavior)
 		syncWidth := func() {
 			if w, h := win.ContentSize(); w > 0 && h > 0 {
 				a.winW.Set(float32(w))
@@ -3378,6 +3445,7 @@ func Run(factory DependencyFactory) error {
 			}()
 		}
 		win.OnClosed(func() {
+			a.destroyTray()
 			a.destroySettingsWindow()
 			_ = a.saveSettings()
 			a.finishSessionRun()
