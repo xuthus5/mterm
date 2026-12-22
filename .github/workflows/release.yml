@@ -211,6 +211,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -224,17 +227,22 @@ jobs:
           find release-assets -type f -exec cp {} upload/ \;
           test "$(find upload -maxdepth 1 -type f | wc -l)" -gt 0
           ls -lh upload
-      - name: Generate aggregate checksums
+      - name: Generate release manifest and checksums
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          cd upload
-          checksum="mterm-${VERSION}-SHA256SUMS"
-          find . -maxdepth 1 -type f ! -name "${checksum}" -printf '%P\n' |
-            sort | while IFS= read -r file; do sha256sum "${file}"; done > "${checksum}"
-          sha256sum -c "${checksum}"
-          cat "${checksum}"
+          published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          go run ./cmd/release-notes manifest \
+            --assets upload \
+            --out-dir upload \
+            --repository "${GITHUB_REPOSITORY}" \
+            --version "${VERSION}" \
+            --tag "${TAG}" \
+            --commit "${GITHUB_SHA}" \
+            --channel stable \
+            --published-at "${published_at}"
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
@@ -249,14 +257,10 @@ jobs:
           prerelease: false
           files: upload/*
           fail_on_unmatched_files: true
-      - name: Publish GitHub Release
+      - name: Finalize release notes and publish
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          releases="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -s 'add // []')"
-          release_id="$(jq -r --arg tag "${GITHUB_REF_NAME}" \
-            '[.[] | select(.tag_name == $tag)] | sort_by(.created_at // "") | last | .id // empty' <<<"${releases}")"
-          test -n "${release_id}"
-          jq -n '{draft:false, prerelease:false, make_latest:"true"}' |
-            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" --input - >/dev/null
+          bash scripts/ci/finalize-release.sh stable "${GITHUB_REF_NAME}" upload
