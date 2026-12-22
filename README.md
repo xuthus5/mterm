@@ -152,6 +152,8 @@ third_party/mygo/  MyGo 框架源码（仅通过 go.mod replace 引入）
 |---|---|
 | [`docs/ai-mcp-design.md`](docs/ai-mcp-design.md) | MCP Server、安全策略、审批、审计与 AI 助手设计 |
 | [`docs/ears-ai-mcp.md`](docs/ears-ai-mcp.md) | AI / MCP / 会话助手 EARS 任务清单与验证证据 |
+| [`docs/theme-system-design.md`](docs/theme-system-design.md) | 应用框架主题与终端主题系统设计方案 |
+| [`docs/ears-theme-system.md`](docs/ears-theme-system.md) | 应用框架主题与终端主题 EARS 任务清单与验证证据 |
 | [`docs/storage-bbolt.md`](docs/storage-bbolt.md) | bbolt schema、bucket、迁移与凭据存储说明 |
 | [`docs/regression-matrix.md`](docs/regression-matrix.md) | 回归检查矩阵与验证命令 |
 | [`docs/ears-storage-refactor.md`](docs/ears-storage-refactor.md) | 分层与 bbolt 存储重构记录 |

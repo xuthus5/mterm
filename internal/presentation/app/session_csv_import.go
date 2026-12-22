@@ -317,7 +317,7 @@ func (a *app) sessionCSVFieldSample(field sessionimport.Field) string {
 func (a *app) sessionCSVImportDialog() {
 	st := a.sessionCSV
 	ui.Dialog(st.open, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(880), s.MaxHeight(760))
+		panel.Style(a.dialogStyle(880), s.MaxHeight(760))
 		ui.Dynamic(func() {
 			if summary := st.summary.Get(); summary != nil {
 				a.sessionCSVImportSummary(summary)

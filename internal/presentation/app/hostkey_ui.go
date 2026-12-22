@@ -40,12 +40,13 @@ func hostKeySectionLabel(text string) {
 	ui.Text(text).Style(s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted)))
 }
 
-func hostKeyDangerButton(label string, fn func()) {
+func (a *app) hostKeyDangerButton(label string, fn func()) {
+	onDanger := a.appTokens().OnDanger
 	ui.Button(label).Style(s.Of(
 		s.Height(32), s.Padding(0, 14), s.Radius(6), s.FontSize(12), s.NoShrink(true),
-		s.Background(s.Palette.Danger), s.BorderWidth(0), s.TextColor(s.Hex("#ffffff")),
+		s.Background(s.Palette.Danger), s.BorderWidth(0), s.TextColor(onDanger),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Palette.Danger), s.TextColor(s.Hex("#ffffff"))),
+		s.Hover(s.Background(s.Palette.Danger), s.TextColor(onDanger)),
 	)).OnClick(fn)
 }
 
@@ -60,7 +61,7 @@ func (a *app) hostKeyDialog() {
 		}
 		panel.Style(s.Width(480), s.Padding(20), s.Gap(12), s.Background(s.Palette.Surface),
 			s.BorderWidth(1), s.BorderColor(border), s.Radius(8),
-			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.16)}))
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: a.appTokens().Shadow}))
 
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Icon(iconShield).Style(iconStyle(18), s.TextColor(accent))
@@ -99,7 +100,7 @@ func (a *app) hostKeyDialog() {
 		ui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 			if changed {
 				a.outlineButton(uiT098, func() { a.answerHostKey(req, false) })
-				hostKeyDangerButton(uiT1163, func() { a.answerHostKey(req, true) })
+				a.hostKeyDangerButton(uiT1163, func() { a.answerHostKey(req, true) })
 				return
 			}
 			a.outlineButton(uiT209, func() { a.answerHostKey(req, false) })

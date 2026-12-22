@@ -11,15 +11,16 @@ import (
 )
 
 type fakeSettingsWindow struct {
-	visible   bool
-	focused   bool
-	minimized bool
-	show      int
-	focus     int
-	restore   int
-	close     int
-	destroy   int
-	onClosed  func()
+	visible    bool
+	focused    bool
+	minimized  bool
+	show       int
+	focus      int
+	restore    int
+	close      int
+	destroy    int
+	background string
+	onClosed   func()
 }
 
 func saveSettingsInTest(t *testing.T, a *app) {
@@ -72,6 +73,11 @@ func (w *fakeSettingsWindow) IsMinimized() bool { return w.minimized }
 func (w *fakeSettingsWindow) Restore() {
 	w.minimized = false
 	w.restore++
+}
+
+func (w *fakeSettingsWindow) SetBackgroundColor(color string) error {
+	w.background = color
+	return nil
 }
 
 func TestSettingsWindowLifecycle(t *testing.T) {

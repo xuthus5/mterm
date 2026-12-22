@@ -1,10 +1,12 @@
 # mterm New York Theme 设计方案
 
-状态：已实现，等待视觉验收  
+状态：已实现并纳入主题系统 v1（2026-12-22 验收通过）
 适用范围：Linux 桌面优先，MyGo 原生 UI，不引入 WebView  
 关联代码：`internal/presentation/theme/theme.go`（主题）、`internal/domain/model/model.go`（设置）、`internal/presentation/app/main_test.go`（对比度）、`internal/presentation/app/screenshot_test.go`（截图基线）
 
 落地结果：默认使用暖色 New York Light；深色为同体系变体；UI 使用系统字体；主题与终端色板位于 `internal/presentation/theme/theme.go`。
+
+关联说明：New York 现在是应用主题注册表中的默认 preset，由 [`theme-system-design.md`](theme-system-design.md) 与 [`ears-theme-system.md`](ears-theme-system.md) 统一管理；终端主题独立选择，`new_york` 仅通过 `follow_app` 提供配套终端色板。`AppTokens` 接管阴影、遮罩、危险按钮文字和浮层颜色，`AppGeometry` 接管基础圆角与间距；界面字体、终端字体与 Reduce Motion 不属于颜色主题。
 
 ## 1. 设计目标
 

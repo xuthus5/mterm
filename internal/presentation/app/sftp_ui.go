@@ -2205,10 +2205,10 @@ func (a *app) sftpPanel() {
 			}
 			if panel.dropOver {
 				ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.ZIndex(20),
-					s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Background(s.RGBA(24, 24, 24, 0.82)),
+					s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Background(a.appTokens().OverlaySurface),
 					s.BorderWidth(2), s.BorderColor(s.Palette.Accent), s.Radius(4)).Children(func() {
 					ui.Icon(iconUpload).Style(s.Width(28), s.Height(28), s.TextColor(s.Palette.Accent))
-					ui.Text(uiT583).Style(s.Of(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text)))
+					ui.Text(uiT583).Style(s.Of(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(a.appTokens().OverlayText)))
 				})
 			}
 		})
@@ -2714,7 +2714,7 @@ func transferProgressLabel(tr *fileTransfer) string {
 
 func (a *app) filePanelDialog() {
 	ui.Dialog(a.fileDialogOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(420))
+		panel.Style(a.dialogStyle(420))
 		mode := a.fileDialogMode
 		title := uiT229
 		placeholder := uiT519

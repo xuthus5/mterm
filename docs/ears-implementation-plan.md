@@ -6,12 +6,15 @@
 
 AI/MCP 能力设计见 [`ai-mcp-design.md`](ai-mcp-design.md)，实施任务见 [`ears-ai-mcp.md`](ears-ai-mcp.md)。
 
+主题系统设计与实施任务见 [`theme-system-design.md`](theme-system-design.md)、[`ears-theme-system.md`](ears-theme-system.md)。
+
 ## 0. 当前状态
 
 | 范围 | 状态 | 说明 |
 |---|---|---|
 | 产品 EARS | 可用基线 | 终端、SSH/SFTP、隧道、本地 Shell、宏、历史、设置、主机/分组/密钥/已信任主机均可用 |
 | 分层与 bbolt 重构 | 38/38 完成 | 详见 `docs/ears-storage-refactor.md` |
+| 主题系统 | 42/42 完成 | 应用框架主题与终端主题独立配置，详见 `docs/ears-theme-system.md` |
 | 存储设计 | schema v1 | 唯一结构文件为 `<UserData>/mterm.db`，详见 `docs/storage-bbolt.md` |
 | 构建矩阵 | 已配置 | Linux/Windows/macOS × amd64/arm64 六端构建；原生 runner 生成平台安装包 |
 | 明确不做 | 移除 | 资产导出、导入资产、配置备份/恢复、旧 JSON 兼容、审计日志、多主机批量执行 UI、串口 UI |

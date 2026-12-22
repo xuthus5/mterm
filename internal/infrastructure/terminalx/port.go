@@ -7,33 +7,39 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mterm/internal/application"
+	"mterm/internal/domain/model"
 )
 
 // NativePort implements application.TerminalPort with MyGo's native
-// terminal widget. The theme factory is supplied by the composition root so
+// terminal widget. The theme resolver is supplied by the composition root so
 // the infrastructure adapter does not depend on presentation.
 type NativePort struct {
-	Theme func(dark bool) *terminal.Theme
+	Themes func(model.Settings) (light, dark *terminal.Theme, warnings []string)
 }
 
 var _ application.TerminalPort = (*NativePort)(nil)
 
-func NewNativePort(theme func(dark bool) *terminal.Theme) *NativePort {
-	return &NativePort{Theme: theme}
+func NewNativePort(themes func(model.Settings) (light, dark *terminal.Theme, warnings []string)) *NativePort {
+	return &NativePort{Themes: themes}
 }
 
 func (p *NativePort) Create(spec application.TerminalSpec) (application.Terminal, error) {
 	if p == nil {
 		return nil, errors.New("终端适配器未配置")
 	}
+	return terminal.New(p.options(spec))
+}
+
+func (p *NativePort) options(spec application.TerminalSpec) terminal.Options {
 	s := spec.Settings
-	var theme *terminal.Theme
-	if p.Theme != nil {
-		theme = p.Theme(s.Dark)
+	var lightTheme, darkTheme *terminal.Theme
+	if p.Themes != nil {
+		lightTheme, darkTheme, _ = p.Themes(s)
 	}
 	options := Options(Policy{
 		Settings:      s,
-		Theme:         theme,
+		Theme:         lightTheme,
+		DarkTheme:     darkTheme,
 		Font:          terminal.Font{Family: s.FontFamily, Size: s.FontSize},
 		NoExitMessage: spec.NoExitMessage,
 		Conn:          spec.Conn,
@@ -71,5 +77,5 @@ func (p *NativePort) Create(spec application.TerminalSpec) (application.Terminal
 			return spec.OnKey(application.TerminalKeyEvent{Modifiers: uint32(mods), Key: uint32(key)})
 		}
 	}
-	return terminal.New(options)
+	return options
 }

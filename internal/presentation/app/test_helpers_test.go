@@ -105,6 +105,14 @@ func (q *testMainQueue) wait(done <-chan struct{}) {
 
 func newHarnessApp(t *testing.T) (*app, *appHarness) {
 	t.Helper()
+	return newHarnessAppWithTerminalPort(t, testTerminalPort{})
+}
+
+func newHarnessAppWithTerminalPort(t *testing.T, terminalPort application.TerminalPort) (*app, *appHarness) {
+	t.Helper()
+	if terminalPort == nil {
+		terminalPort = testTerminalPort{}
+	}
 	store := fakes.NewStore()
 	mainQueue := newTestMainQueue()
 	h := &appHarness{
@@ -129,7 +137,7 @@ func newHarnessApp(t *testing.T) (*app, *appHarness) {
 		Sessions: store, History: store, Macros: store, Credentials: store,
 		Imports: store, Keyring: h.keyring, KeyFiles: h.keyFiles,
 		Audit: store,
-		SSH:   h.ssh, Terminal: testTerminalPort{}, Shell: fakes.Shell{}, HostKeyStore: h.hostKeys,
+		SSH:   h.ssh, Terminal: terminalPort, Shell: fakes.Shell{}, HostKeyStore: h.hostKeys,
 		AssistantModel: h.assistantModel,
 		SSHConfig:      testSSHConfigPort{}, SessionCSV: testSessionCSVPort{},
 		Transfer: infratransfer.NewPortAdapter(),
@@ -157,8 +165,10 @@ type testTerminalPort struct{}
 
 func (testTerminalPort) Create(spec application.TerminalSpec) (application.Terminal, error) {
 	s := spec.Settings
+	resolved := theme.ResolveTerminalThemes(s)
 	opts := terminal.Options{
-		Theme:         theme.NewYorkTerminal(aDark(s)),
+		Theme:         resolved.Light,
+		DarkTheme:     resolved.Dark,
 		Font:          terminal.Font{Family: s.FontFamily, Size: s.FontSize},
 		Scrollback:    s.Scrollback,
 		NoBlink:       !s.CursorBlink,
@@ -219,8 +229,6 @@ func (testTerminalPort) Create(spec application.TerminalSpec) (application.Termi
 	}
 	return terminal.New(opts)
 }
-
-func aDark(s model.Settings) bool { return s.Dark }
 
 type testSSHConfigPort struct{}
 

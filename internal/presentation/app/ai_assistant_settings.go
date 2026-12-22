@@ -628,13 +628,13 @@ func (a *app) settingsAIAssistantPage() {
 			aiBanner(uiT1080+status.ActiveConfigError, s.Palette.Danger, iconShield)
 		}
 	})
-	settingsSection(uiT1047, "",
+	a.settingsSection(uiT1047, "",
 		settingsRowView{
 			label: uiT1048, description: uiT1049,
 			control: func() { ui.Switch(f.enabled, uiT1048).Label(uiT1048) },
 		},
 	)()
-	settingsSection(uiT1040, uiT1041,
+	a.settingsSection(uiT1040, uiT1041,
 		settingsRowView{
 			label: uiT1118, description: "",
 			control: func() {
@@ -651,7 +651,7 @@ func (a *app) settingsAIAssistantPage() {
 			},
 		},
 	)()
-	settingsSection(uiT1050, uiT1051,
+	a.settingsSection(uiT1050, uiT1051,
 		settingsRowView{
 			label: uiT1052, description: uiT1053,
 			control: func() {

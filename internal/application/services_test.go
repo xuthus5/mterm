@@ -275,15 +275,24 @@ func TestSettingsHistoryAndMacroServices(t *testing.T) {
 	}
 	cfg := model.DefaultSettings()
 	cfg.FontSize = 99
+	cfg.ThemePreset = "graphite"
+	cfg.Dark = true
+	cfg.TerminalTheme = model.TerminalThemeSettings{
+		Mode: model.TerminalThemeDual, Light: "Catppuccin Latte", Dark: "Catppuccin Mocha",
+	}
 	if err := f.services.Settings.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := f.services.Settings.Get()
-	if got.FontSize != model.DefaultSettings().FontSize {
+	if got.FontSize != model.DefaultSettings().FontSize || got.ThemePreset != "graphite" || !got.Dark ||
+		got.TerminalTheme.Mode != model.TerminalThemeDual {
 		t.Fatalf("settings not normalized: %+v", got)
 	}
 	if _, err := f.services.Settings.Reset(); err != nil {
 		t.Fatal(err)
+	}
+	if reset, err := f.services.Settings.Get(); err != nil || !reflect.DeepEqual(reset, model.DefaultSettings()) {
+		t.Fatalf("reset settings = %+v, %v", reset, err)
 	}
 
 	if _, err := f.services.History.Append(model.HistoryEntry{HostID: "h1", Command: "password=hunter2"}, false); err == nil {

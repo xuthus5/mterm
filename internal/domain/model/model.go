@@ -126,22 +126,41 @@ type Settings struct {
 	RightClickAction string  `json:"rightClickAction,omitempty"`
 	// TerminalConfigVersion distinguishes terminal defaults saved by this
 	// version from older files that need a one-time default migration.
-	TerminalConfigVersion int               `json:"terminalConfigVersion,omitempty"`
-	OSC52Write            string            `json:"osc52Write"`
-	OSC52Read             string            `json:"osc52Read"`
-	ConfirmCloseAll       bool              `json:"confirmCloseAll"`
-	ReconnectMax          int               `json:"reconnectMax"`
-	ReconnectBaseSecs     int               `json:"reconnectBaseSecs"`
-	KeepaliveFails        int               `json:"keepaliveFails"`
-	AgentForwarding       bool              `json:"agentForwarding"`
-	HistoryEnabled        bool              `json:"historyEnabled"`
-	ReduceMotion          bool              `json:"reduceMotion"`
-	CloseBehavior         string            `json:"closeBehavior"`
-	Shortcuts             map[string]string `json:"shortcuts,omitempty"`
-	Transfer              TransferSettings  `json:"transfer"`
-	AI                    AISettings        `json:"ai"`
-	Assistant             AssistantSettings `json:"assistant"`
+	TerminalConfigVersion int                   `json:"terminalConfigVersion,omitempty"`
+	OSC52Write            string                `json:"osc52Write"`
+	OSC52Read             string                `json:"osc52Read"`
+	ConfirmCloseAll       bool                  `json:"confirmCloseAll"`
+	ReconnectMax          int                   `json:"reconnectMax"`
+	ReconnectBaseSecs     int                   `json:"reconnectBaseSecs"`
+	KeepaliveFails        int                   `json:"keepaliveFails"`
+	AgentForwarding       bool                  `json:"agentForwarding"`
+	HistoryEnabled        bool                  `json:"historyEnabled"`
+	ReduceMotion          bool                  `json:"reduceMotion"`
+	CloseBehavior         string                `json:"closeBehavior"`
+	TerminalTheme         TerminalThemeSettings `json:"terminalTheme,omitempty"`
+	Shortcuts             map[string]string     `json:"shortcuts,omitempty"`
+	Transfer              TransferSettings      `json:"transfer"`
+	AI                    AISettings            `json:"ai"`
+	Assistant             AssistantSettings     `json:"assistant"`
 }
+
+// TerminalThemeSettings selects the terminal palette. The terminal theme is
+// independent from the application framework preset; follow_app explicitly
+// opts into the active application preset's paired terminal palette.
+type TerminalThemeSettings struct {
+	Mode  string `json:"mode,omitempty"`
+	Light string `json:"light,omitempty"`
+	Dark  string `json:"dark,omitempty"`
+}
+
+const (
+	TerminalThemeFollowApp = "follow_app"
+	TerminalThemeSingle    = "single"
+	TerminalThemeDual      = "dual"
+)
+
+// ThemePresetNewYork is the default application framework theme ID.
+const ThemePresetNewYork = "new_york"
 
 // TransferSettings controls SFTP transfer scheduling, durability and
 // compatibility. ConfigVersion distinguishes an intentionally saved zero
@@ -234,7 +253,7 @@ const (
 // DefaultSettings returns the settings a new install starts with.
 func DefaultSettings() Settings {
 	return Settings{
-		ThemePreset:           "new_york",
+		ThemePreset:           ThemePresetNewYork,
 		Dark:                  false,
 		SideWidth:             240,
 		FilePanelWidth:        360,
@@ -263,6 +282,7 @@ func DefaultSettings() Settings {
 		HistoryEnabled:        false,
 		ReduceMotion:          false,
 		CloseBehavior:         CloseBehaviorQuit,
+		TerminalTheme:         TerminalThemeSettings{Mode: TerminalThemeFollowApp},
 		Shortcuts:             map[string]string{},
 		Transfer:              DefaultTransferSettings(),
 		AI:                    DefaultAISettings(),

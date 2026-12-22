@@ -82,7 +82,7 @@ func (a *app) validateMacroShortcut(key ui.KeyShortcut) error {
 
 func (a *app) macroDialog() {
 	ui.Dialog(a.macroOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(520))
+		panel.Style(a.dialogStyle(520))
 		title := uiT228
 		if a.macroEditID != "" {
 			title = uiT322

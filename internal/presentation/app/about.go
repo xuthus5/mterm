@@ -217,7 +217,7 @@ func (a *app) aboutAppIcon() {
 func (a *app) aboutHero(info buildinfo.Info) {
 	ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(16), s.Width(s.Fill),
 		s.Padding(16), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-		s.Radius(12), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.06)})).Children(func() {
+		s.Radius(12), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: a.appTokens().ShadowSoft})).Children(func() {
 		a.aboutAppIcon()
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
@@ -236,10 +236,10 @@ func (a *app) aboutHero(info buildinfo.Info) {
 	})
 }
 
-func aboutCard(rows ...func()) {
+func (a *app) aboutCard(rows ...func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border), s.Radius(12), s.Overflow(s.Clip),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.06)})).Children(func() {
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: a.appTokens().ShadowSoft})).Children(func() {
 		for i, row := range rows {
 			if i > 0 {
 				ui.Divider()
@@ -283,7 +283,7 @@ func aboutSectionTitle(title string) {
 
 func (a *app) aboutProjectSection() {
 	aboutSectionTitle(uiT1127)
-	aboutCard(
+	a.aboutCard(
 		func() { a.aboutLinkRow(uiT1128, aboutRepoURL, uiT192, uiT1126) },
 		func() { a.aboutLinkRow(uiT1129, aboutIssuesURL, uiT192, uiT1153) },
 		func() { a.aboutLinkRow(uiT1130, aboutReleasesURL, uiT192, uiT1154) },
@@ -295,7 +295,7 @@ func (a *app) aboutProjectSection() {
 func (a *app) aboutBuildSection(info buildinfo.Info) {
 	commit, commitTooltip := aboutCommitDisplay(info)
 	buildTime, buildTimeTooltip := aboutBuildTime(info.BuildDate)
-	settingsSection(uiT1134, "",
+	a.settingsSection(uiT1134, "",
 		settingsRowView{
 			label: uiT1135,
 			control: func() {
@@ -353,7 +353,7 @@ func (a *app) settingsAboutPage() {
 	a.aboutHero(info)
 	a.aboutProjectSection()
 	a.aboutBuildSection(info)
-	settingsSection(uiT1148, uiT1151,
+	a.settingsSection(uiT1148, uiT1151,
 		settingsRowView{
 			label: uiT1149,
 			control: func() {

@@ -57,3 +57,34 @@ func TestNativePortForwardsOnKeyToTerminalOptions(t *testing.T) {
 		t.Fatalf("OnKey event = %+v, want Ctrl+Alt+1", got)
 	}
 }
+
+func TestNativePortMapsResolvedTerminalThemePair(t *testing.T) {
+	s := model.DefaultSettings()
+	s.TerminalTheme = model.TerminalThemeSettings{
+		Mode: model.TerminalThemeDual, Light: "Catppuccin Latte", Dark: "Catppuccin Mocha",
+	}
+	light := &terminal.Theme{Background: style.Hex("#EFF1F5"), Foreground: style.Hex("#4C4F69")}
+	dark := &terminal.Theme{Background: style.Hex("#1E1E2E"), Foreground: style.Hex("#CDD6F4")}
+	var got model.Settings
+	port := NewNativePort(func(settings model.Settings) (*terminal.Theme, *terminal.Theme, []string) {
+		got = settings
+		return light, dark, []string{"diagnostic"}
+	})
+	opts := port.options(application.TerminalSpec{Settings: s})
+	if got.TerminalTheme != s.TerminalTheme {
+		t.Fatalf("theme resolver received %+v, want %+v", got.TerminalTheme, s.TerminalTheme)
+	}
+	if opts.Theme != light || opts.DarkTheme != dark {
+		t.Fatalf("options theme pair = %p/%p, want %p/%p", opts.Theme, opts.DarkTheme, light, dark)
+	}
+}
+
+func TestNativePortThemeFailureDoesNotRequireThemes(t *testing.T) {
+	port := NewNativePort(func(model.Settings) (*terminal.Theme, *terminal.Theme, []string) {
+		return nil, nil, []string{"fallback"}
+	})
+	opts := port.options(application.TerminalSpec{Settings: model.DefaultSettings()})
+	if opts.Theme != nil || opts.DarkTheme != nil {
+		t.Fatalf("nil resolver themes became %p/%p", opts.Theme, opts.DarkTheme)
+	}
+}

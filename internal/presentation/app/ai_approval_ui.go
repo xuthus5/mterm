@@ -121,7 +121,7 @@ func (a *app) aiApprovalDialog() {
 	ui.Show(func() bool { return len(a.aiPending.Get()) > 0 }, func() {
 		ui.Overlay(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-				s.Padding(24), s.Background(s.RGBA(0, 0, 0, 0.48))).Modal().Children(func() {
+				s.Padding(24), s.Background(a.appTokens().Scrim)).Modal().Children(func() {
 				ui.Dynamic(func() {
 					pending := a.aiPending.Get()
 					if len(pending) == 0 {
@@ -147,7 +147,7 @@ func (a *app) aiApprovalDialog() {
 					ui.Column().Role(ui.RoleDialog).Label(uiT950).Style(
 						s.Width(760), s.MaxWidth(s.Fill), s.MaxHeight(700), s.Padding(20), s.Gap(12),
 						s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Radius(10), s.Shadow(s.BoxShadow{Y: 12, Blur: 40, Color: s.RGBA(0, 0, 0, 0.28)}),
+						s.Radius(10), s.Shadow(s.BoxShadow{Y: 12, Blur: 40, Color: a.appTokens().ShadowStrong}),
 					).Children(func() {
 						ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center)).Children(func() {
 							ui.Text(uiT950).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))

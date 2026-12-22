@@ -12,7 +12,7 @@ import (
 
 func (a *app) groupDialog() {
 	ui.Dialog(a.groupOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(520))
+		panel.Style(a.dialogStyle(520))
 		title := uiT083
 		if a.groupEditID != "" {
 			title = uiT385
@@ -216,7 +216,7 @@ func (a *app) saveGroup() {
 
 func (a *app) deleteGroupDialog() {
 	ui.Dialog(a.groupDeleteOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(440))
+		panel.Style(a.dialogStyle(440))
 		id := a.groupDeleteID
 		groups := a.groups.Get()
 		hosts := a.hosts.Get()

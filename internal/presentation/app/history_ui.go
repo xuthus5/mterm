@@ -29,7 +29,7 @@ func (a *app) refreshHistory() {
 
 func (a *app) historyDialog() {
 	ui.Dialog(a.historyOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(680))
+		panel.Style(a.dialogStyle(680))
 		ui.Text(uiT112).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.Text(uiT397).Style(muted12)
 		ui.TextInput(a.historyQuery).Placeholder(uiT211).OnSubmit(a.refreshHistory).

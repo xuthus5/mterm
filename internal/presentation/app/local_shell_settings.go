@@ -173,7 +173,7 @@ func (a *app) localShellControl() {
 }
 
 func (a *app) localShellSettingsSection() {
-	settingsSection(uiT1172, uiT1173,
+	a.settingsSection(uiT1172, uiT1173,
 		settingsRowView{
 			label:   uiT1174,
 			control: a.localShellControl,

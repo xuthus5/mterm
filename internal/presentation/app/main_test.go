@@ -187,33 +187,38 @@ func TestErrorCategory(t *testing.T) {
 }
 
 func TestThemeContrastAA(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		dark bool
-	}{
-		{name: "dark", dark: true},
-		{name: "light", dark: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := newApp()
-			a.dark.Set(tc.dark)
-			th := a.theme()
-			for _, check := range []struct {
-				name string
-				fg   style.Color
-				bg   style.Color
-				min  float64
-			}{
-				{"正文", th.Text, th.Background, 4.5},
-				{"次要文本", th.TextMuted, th.Background, 4.5},
-				{"控件边界", th.BorderStrong, th.Background, 3},
-				{"主按钮文字", th.AccentText, th.Accent, 4.5},
-			} {
-				if got := contrastRatio(check.fg, check.bg); got < check.min {
-					t.Errorf("%s 对比度 %.2f，要求 >= %.1f", check.name, got, check.min)
-				}
+	for _, preset := range theme.AppThemePresets() {
+		for _, dark := range []bool{false, true} {
+			name := preset.ID
+			if dark {
+				name += "-dark"
+			} else {
+				name += "-light"
 			}
-		})
+			t.Run(name, func(t *testing.T) {
+				a := newApp()
+				a.appTheme.Set(preset.ID)
+				a.dark.Set(dark)
+				resolved := a.appThemeResolution()
+				th := resolved.Theme
+				for _, check := range []struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+					min  float64
+				}{
+					{"body", th.Text, th.Background, 4.5},
+					{"muted", th.TextMuted, th.Background, 4.5},
+					{"control-border", th.BorderStrong, th.Background, 3},
+					{"primary-text", th.AccentText, th.Accent, 4.5},
+					{"danger-text", resolved.Tokens.OnDanger, th.Danger, 4.5},
+				} {
+					if got := contrastRatio(check.fg, check.bg); got < check.min {
+						t.Errorf("%s contrast %.2f, want >= %.1f", check.name, got, check.min)
+					}
+				}
+			})
+		}
 	}
 }
 

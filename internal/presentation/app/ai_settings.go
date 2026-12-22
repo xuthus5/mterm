@@ -437,7 +437,7 @@ func (a *app) settingsMCPPage() {
 			aiBanner(uiT930, s.Palette.Warning, iconShield)
 		}
 	})
-	settingsSection(uiT870, "",
+	a.settingsSection(uiT870, "",
 		settingsRowView{
 			label: uiT871, description: uiT872,
 			control: func() { ui.Switch(f.enabled, uiT871).Label(uiT871) },
@@ -463,7 +463,7 @@ func (a *app) settingsMCPPage() {
 			control: func() { a.outlineButton(uiT880, a.copyAIClientConfig) },
 		},
 	)()
-	settingsSection(uiT882, "",
+	a.settingsSection(uiT882, "",
 		settingsRowView{
 			label: uiT883, description: uiT886,
 			control: func() {
@@ -475,7 +475,7 @@ func (a *app) settingsMCPPage() {
 			control: a.aiTokenControl,
 		},
 	)()
-	settingsSection(uiT894, uiT1041,
+	a.settingsSection(uiT894, uiT1041,
 		settingsRowView{
 			label: uiT895, description: uiT904,
 			control: func() {
@@ -494,7 +494,7 @@ func (a *app) settingsMCPPage() {
 			control:     a.aiPolicyHintControl,
 		},
 	)()
-	settingsSection(uiT905, uiT1041+" "+uiT908,
+	a.settingsSection(uiT905, uiT1041+" "+uiT908,
 		settingsRowView{
 			label:   uiT906,
 			control: func() { ui.Switch(f.auditEnabled, uiT906).Label(uiT906) },
@@ -507,7 +507,7 @@ func (a *app) settingsMCPPage() {
 		},
 	)()
 	a.aiAuditSection()
-	settingsSection(uiT912, "",
+	a.settingsSection(uiT912, "",
 		settingsRowView{
 			label: uiT913, description: uiT916,
 			control: func() {

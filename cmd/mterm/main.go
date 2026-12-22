@@ -15,6 +15,7 @@ import (
 
 	"mterm/internal/application"
 	"mterm/internal/buildinfo"
+	"mterm/internal/domain/model"
 	"mterm/internal/infrastructure/configimport"
 	"mterm/internal/infrastructure/credential"
 	"mterm/internal/infrastructure/fileperm"
@@ -153,9 +154,10 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 
 	deps := presentation.Dependencies{
 		Services: services,
-		TerminalPortFactory: func(dark func() bool) application.TerminalPort {
-			return terminalx.NewNativePort(func(bool) *terminal.Theme {
-				return theme.NewYorkTerminal(dark())
+		TerminalPortFactory: func() application.TerminalPort {
+			return terminalx.NewNativePort(func(s model.Settings) (light, dark *terminal.Theme, warnings []string) {
+				res := theme.ResolveTerminalThemes(s)
+				return res.Light, res.Dark, res.Warnings
 			})
 		},
 		CommandCapture: func(conn io.ReadWriteCloser, on func(string)) io.ReadWriteCloser {

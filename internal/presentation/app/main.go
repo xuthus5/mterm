@@ -41,6 +41,10 @@ type treeNode struct {
 	kids      []treeNode
 }
 
+type windowBackgroundSetter interface {
+	SetBackgroundColor(string) error
+}
+
 func (n treeNode) children() []treeNode {
 	if n.folder {
 		return n.kids
@@ -118,6 +122,14 @@ type app struct {
 	selected               *ui.Signal[string]
 	expanded               *ui.Set[string]
 	dark                   *ui.Signal[bool]
+	appTheme               *ui.Signal[string]
+	terminalThemeSettings  *ui.Signal[model.TerminalThemeSettings]
+	reduceMotion           *ui.Signal[bool]
+	appearanceBefore       settingsAppearanceSnapshot
+	windowBackground       string
+	mainWindowBackground   windowBackgroundSetter
+	appliedTerminalLight   *terminal.Theme
+	appliedTerminalDark    *terminal.Theme
 	winW                   *ui.Signal[float32]
 	winH                   *ui.Signal[float32]
 	hosts                  *ui.Signal[[]model.Host]
@@ -339,6 +351,9 @@ func newApp() *app {
 		selected:               ui.NewSignal(""),
 		expanded:               ui.NewSet[string](),
 		dark:                   ui.NewSignal(false),
+		appTheme:               ui.NewSignal(model.ThemePresetNewYork),
+		terminalThemeSettings:  ui.NewSignal(model.TerminalThemeSettings{Mode: model.TerminalThemeFollowApp}),
+		reduceMotion:           ui.NewSignal(false),
 		winW:                   ui.NewSignal[float32](1380),
 		winH:                   ui.NewSignal[float32](860),
 		paneStates:             map[string]connState{},
@@ -1556,32 +1571,102 @@ func (a *app) termSize() (int, int) {
 // ---------------------------------------------------------------- styles
 
 func (a *app) theme() *ui.Theme {
-	return theme.NewYork(a.dark.Peek())
+	return theme.ResolveAppTheme(a.appTheme.Peek(), a.dark.Peek()).Theme
 }
 
 func (a *app) terminalTheme() *terminal.Theme {
+	resolved := a.resolvedTerminalThemes()
+	if a.dark.Peek() && resolved.Dark != nil {
+		return resolved.Dark
+	}
+	if resolved.Light != nil {
+		return resolved.Light
+	}
 	return theme.NewYorkTerminal(a.dark.Peek())
 }
 
+func (a *app) appThemeResolution() theme.AppThemeResolution {
+	return theme.ResolveAppTheme(a.appTheme.Peek(), a.dark.Peek())
+}
+
+func (a *app) appTokens() theme.AppTokens {
+	return a.appThemeResolution().Tokens
+}
+
+func (a *app) resolvedTerminalThemes() theme.TerminalThemeResolution {
+	return theme.ResolveTerminalThemes(model.Settings{
+		ThemePreset:   a.appTheme.Peek(),
+		Dark:          a.dark.Peek(),
+		TerminalTheme: a.terminalThemeSettings.Peek(),
+	})
+}
+
 func (a *app) applyTheme() {
-	ctx := ui.Current()
-	ctx.SetTheme(a.theme())
-	if a.settings().ReduceMotion {
-		ctx.SetMotion(ui.MotionReduced)
-	} else {
-		ctx.SetMotion(ui.MotionSystem)
+	resolved := a.appThemeResolution()
+	if ctx := currentThemeContext(); ctx != nil {
+		ctx.SetTheme(resolved.Theme)
+		motion := a.reduceMotion.Peek()
+		if !motion {
+			motion = a.settings().ReduceMotion
+		}
+		if motion {
+			ctx.SetMotion(ui.MotionReduced)
+		} else {
+			ctx.SetMotion(ui.MotionSystem)
+		}
 	}
-	th := a.terminalTheme()
+	a.syncWindowBackgrounds(themeBackgroundHex(resolved.Theme.Background))
+	a.applyResolvedTerminalThemes(a.resolvedTerminalThemes())
+}
+
+func currentThemeContext() (ctx *ui.Context) {
+	// Window lifecycle callbacks and standalone tests may update theme state
+	// outside a view; only an active window context receives SetTheme.
+	defer func() {
+		if recover() != nil {
+			ctx = nil
+		}
+	}()
+	return ui.Current()
+}
+
+func (a *app) syncWindowBackgrounds(color string) {
+	a.windowBackground = color
+	if a.mainWindowBackground != nil {
+		_ = a.mainWindowBackground.SetBackgroundColor(color)
+	} else if a.win != nil {
+		_ = a.win.SetBackgroundColor(color)
+	}
+	if a.settingsWin != nil {
+		_ = a.settingsWin.SetBackgroundColor(color)
+	}
+}
+
+func (a *app) applyResolvedTerminalThemes(resolved theme.TerminalThemeResolution) {
+	if resolved.Light == nil {
+		resolved.Light = theme.NewYorkTerminal(false)
+	}
+	if resolved.Dark == nil && a.terminalThemeSettings.Peek().Mode != model.TerminalThemeSingle {
+		resolved.Dark = theme.NewYorkTerminal(true)
+	}
+	if a.appliedTerminalLight == resolved.Light && a.appliedTerminalDark == resolved.Dark {
+		return
+	}
+	a.appliedTerminalLight, a.appliedTerminalDark = resolved.Light, resolved.Dark
 	if a.connections() == nil {
 		return
 	}
 	for _, term := range a.connections().Terminals() {
-		t, ok := term.(*terminal.Terminal)
-		if !ok || t == nil {
-			continue
+		if t, ok := term.(interface {
+			SetTheme(*terminal.Theme, *terminal.Theme)
+		}); ok && t != nil {
+			t.SetTheme(resolved.Light, resolved.Dark)
 		}
-		t.SetTheme(th, nil)
 	}
+}
+
+func themeBackgroundHex(c s.Color) string {
+	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 
 var (
@@ -1599,10 +1684,10 @@ var (
 	mono    = s.Font("JetBrains Mono, Noto Sans Mono CJK SC, DejaVu Sans Mono, monospace")
 )
 
-func newYorkDialogStyle(width float32) s.Attr {
+func (a *app) dialogStyle(width float32) s.Attr {
 	return s.Of(s.Width(width), s.Padding(20), s.Gap(14), s.Background(s.Palette.Surface),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6),
-		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.14)}))
+		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: a.appTokens().Shadow}))
 }
 
 func dot(color s.Color) s.Attr {
@@ -1646,7 +1731,7 @@ func (a *app) windowButton(icon *ui.SVG, label string, danger bool, fn func()) {
 		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
 	}
 	if danger {
-		attrs = append(attrs, s.Hover(s.Background(s.Palette.Danger), s.TextColor(s.Hex("#ffffff"))))
+		attrs = append(attrs, s.Hover(s.Background(s.Palette.Danger), s.TextColor(a.appTokens().OnDanger)))
 	}
 	ui.Button("").Label(label).Tooltip(label).Style(s.Of(attrs...)).OnClick(fn).Children(func() {
 		ui.Icon(icon).Style(iconStyle(14))
@@ -1893,7 +1978,11 @@ func (a *app) closeSearch() {
 }
 
 func (a *app) toggleTheme() {
-	a.dark.Set(!a.dark.Peek())
+	next := !a.dark.Peek()
+	if a.settingsOpen.Peek() && a.settingsForm != nil {
+		a.settingsForm.appDark.Set(next)
+	}
+	a.dark.Set(next)
 	a.applyTheme()
 }
 
@@ -2052,7 +2141,7 @@ func (a *app) submitRename() {
 
 func (a *app) renameDialog() {
 	ui.Dialog(a.renameOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(420))
+		panel.Style(a.dialogStyle(420))
 		ui.Text(uiT387).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.TextInput(a.renameText).Placeholder(uiT254).OnSubmit(a.submitRename).
 			Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
@@ -2065,7 +2154,7 @@ func (a *app) renameDialog() {
 
 func (a *app) linkDialog() {
 	ui.DialogFor(a.linkPrompt, func(link string, panel ui.Element) {
-		panel.Style(newYorkDialogStyle(480))
+		panel.Style(a.dialogStyle(480))
 		ui.Text(uiT196).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.Text(link).Style(listCellStyle(s.Width(s.Fill), s.MinWidth(0), mono,
 			s.FontSize(11), s.TextColor(s.Palette.Text))).Tooltip(link)
@@ -2971,7 +3060,7 @@ func (a *app) promptDialog() {
 	ui.Show(func() bool { return a.prompt.Get() != nil }, func() {
 		ui.Overlay(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-				s.Padding(24), s.Background(s.RGBA(0, 0, 0, 0.4))).Modal().Children(func() {
+				s.Padding(24), s.Background(a.appTokens().Scrim)).Modal().Children(func() {
 				ui.Dynamic(func() {
 					req := a.prompt.Get()
 					if req == nil {
@@ -2979,7 +3068,7 @@ func (a *app) promptDialog() {
 					}
 					ui.Column().Role(ui.RoleDialog).Style(s.Width(420), s.Padding(20), s.Gap(14), s.Background(s.Palette.Surface),
 						s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6),
-						s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.14)})).Children(func() {
+						s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: a.appTokens().Shadow})).Children(func() {
 						ui.Text(req.title).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 						ui.Text(req.message).Style(muted12)
 						ui.TextInput(a.promptVal).Password(true).Placeholder(uiT355).
@@ -3074,7 +3163,7 @@ func (a *app) hostFormDialog() {
 	ui.Dialog(f.open, func(panel ui.Element) {
 		panel.Style(s.Width(480), s.Padding(20), s.Gap(14), s.Background(s.Palette.Surface),
 			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6),
-			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.14)}))
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: a.appTokens().Shadow}))
 		ui.Text(func() string {
 			if f.id == "" {
 				return uiT224
@@ -3225,6 +3314,7 @@ func (a *app) view(win *mygo.Window) {
 	// handler, which stalls in the Tester and adds no value with a custom
 	// title bar.
 	ui.Dynamic(func() {
+		a.appTheme.Get()
 		a.dark.Get()
 		a.applyTheme()
 	})
@@ -3271,7 +3361,7 @@ func (a *app) clipboardDialog() {
 	ui.DialogFor(a.clipPrompt, func(req *application.OSC52Request, panel ui.Element) {
 		panel.Style(s.Width(430), s.Padding(20), s.Gap(14), s.Background(s.Palette.Surface),
 			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6),
-			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.14)}))
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: a.appTokens().Shadow}))
 		ui.Text(uiT302).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.Text(uiT371).Style(muted12)
 		if req.Text != "" {
@@ -3308,7 +3398,7 @@ func terminalUnavailableMessage(err error) string {
 type Dependencies struct {
 	Services            *application.Services
 	TerminalPort        application.TerminalPort
-	TerminalPortFactory func(dark func() bool) application.TerminalPort
+	TerminalPortFactory func() application.TerminalPort
 	CommandCapture      func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
 	SessionMarker       application.SessionRunMarker
 	BuildInfo           buildinfo.Info
@@ -3383,6 +3473,7 @@ func Run(factory DependencyFactory) error {
 			a.startupOpen.Set(true)
 		}
 		var win *mygo.Window
+		initialBackground := themeBackgroundHex(a.theme().Background)
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "mterm — SSH Manager",
 			Width:           1380,
@@ -3391,12 +3482,14 @@ func Run(factory DependencyFactory) error {
 			MinHeight:       500,
 			Frameless:       true,
 			StateKey:        "mterm.main",
-			BackgroundColor: "#F6F5F1",
+			BackgroundColor: initialBackground,
 			Content: ui.View(func() {
 				a.view(win)
 			}),
 		})
 		a.win = win
+		a.mainWindowBackground = win
+		a.windowBackground = initialBackground
 		win.OnClose(func(e *mygo.CloseEvent) {
 			a.handleMainWindowClose(e.PreventDefault, func() { win.Hide() })
 		})
@@ -3445,6 +3538,7 @@ func Run(factory DependencyFactory) error {
 			}()
 		}
 		win.OnClosed(func() {
+			a.discardSettingsPreview()
 			a.destroyTray()
 			a.destroySettingsWindow()
 			_ = a.saveSettings()
@@ -3474,7 +3568,7 @@ func (a *app) applyDependencies(deps Dependencies) {
 	}
 	a.terminalPort = deps.TerminalPort
 	if a.terminalPort == nil && deps.TerminalPortFactory != nil {
-		a.terminalPort = deps.TerminalPortFactory(func() bool { return a.dark.Peek() })
+		a.terminalPort = deps.TerminalPortFactory()
 	}
 	a.commandCapture = deps.CommandCapture
 	a.marker = deps.SessionMarker
@@ -3526,7 +3620,16 @@ func (a *app) initState() error {
 	if err != nil {
 		return err
 	}
+	a.appTheme.Set(s.ThemePreset)
 	a.dark.Set(s.Dark)
+	a.terminalThemeSettings.Set(s.TerminalTheme)
+	a.reduceMotion.Set(s.ReduceMotion)
+	if resolved := a.appThemeResolution(); len(resolved.Warnings) > 0 {
+		log.Printf("settings: application theme %q unavailable; using %s", s.ThemePreset, theme.AppThemeNewYork)
+	}
+	if resolved := a.resolvedTerminalThemes(); len(resolved.Warnings) > 0 {
+		log.Printf("settings: terminal theme fallback active for mode %q", s.TerminalTheme.Mode)
+	}
 	a.sideW.Set(s.SideWidth)
 	a.filePanelW.Set(s.FilePanelWidth)
 	a.collapsed.Set(s.Collapsed)
@@ -3632,7 +3735,9 @@ func (a *app) saveSettings() error {
 	if err != nil {
 		return err
 	}
+	s.ThemePreset = a.appTheme.Peek()
 	s.Dark = a.dark.Peek()
+	s.TerminalTheme = a.terminalThemeSettings.Peek()
 	s.SideWidth = a.sideW.Peek()
 	s.FilePanelWidth = a.filePanelW.Peek()
 	s.Collapsed = a.collapsed.Peek()

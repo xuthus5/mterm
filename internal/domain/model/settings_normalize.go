@@ -12,7 +12,7 @@ import (
 // NormalizeSettings repairs missing or out-of-range settings without
 // discarding the rest. It returns human-readable names for repaired fields.
 func NormalizeSettings(v Settings) (Settings, []string) {
-	return normalizeSettingsTheme(v, v.ThemePreset == "")
+	return normalizeSettingsTheme(v, strings.TrimSpace(v.ThemePreset) == "")
 }
 
 func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
@@ -23,7 +23,15 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 	if legacyTheme {
 		v.ThemePreset = def.ThemePreset
 		v.Dark = def.Dark
-	} else if v.ThemePreset == "" || v.ThemePreset != def.ThemePreset {
+	} else {
+		v.ThemePreset = strings.TrimSpace(v.ThemePreset)
+		if v.ThemePreset == "" || len(v.ThemePreset) > 128 || strings.ContainsFunc(v.ThemePreset, unicode.IsControl) {
+			v.ThemePreset = def.ThemePreset
+			warn("主题")
+		}
+	}
+	v.TerminalTheme = normalizeTerminalTheme(v.TerminalTheme, warn)
+	if v.ThemePreset == "" {
 		v.ThemePreset = def.ThemePreset
 		warn("主题")
 	}
@@ -216,6 +224,47 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 	v.Assistant = assistantSettings
 	warnings = append(warnings, assistantWarnings...)
 	return v, warnings
+}
+
+func normalizeTerminalTheme(t TerminalThemeSettings, warn func(string)) TerminalThemeSettings {
+	t.Mode = strings.TrimSpace(t.Mode)
+	t.Light = NormalizeTerminalThemeName(t.Light)
+	t.Dark = NormalizeTerminalThemeName(t.Dark)
+	if t.Mode == "" {
+		t.Mode = TerminalThemeFollowApp
+	}
+	switch t.Mode {
+	case TerminalThemeFollowApp:
+		return t
+	case TerminalThemeSingle:
+		if t.Light == "" {
+			t.Mode = TerminalThemeFollowApp
+			warn("终端主题")
+		}
+		return t
+	case TerminalThemeDual:
+		if t.Light == "" || t.Dark == "" {
+			t.Mode = TerminalThemeFollowApp
+			warn("终端主题")
+		}
+		return t
+	default:
+		t.Mode = TerminalThemeFollowApp
+		warn("终端主题")
+		return t
+	}
+}
+
+// NormalizeTerminalThemeName trims a Ghostty theme name and rejects empty,
+// overlong, control-character, dot-only and path-like values. Theme choices
+// are catalog names, never arbitrary filesystem paths.
+func NormalizeTerminalThemeName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || len(name) > 512 ||
+		strings.ContainsAny(name, `/\`) || strings.ContainsFunc(name, unicode.IsControl) {
+		return ""
+	}
+	return name
 }
 
 const idAlphabet = "0123456789abcdefghijklmnopqrstuvwxyz"

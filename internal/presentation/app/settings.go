@@ -15,6 +15,12 @@ import (
 )
 
 type settingsForm struct {
+	appTheme            *ui.Signal[string]
+	appDark             *ui.Signal[bool]
+	terminalThemeMode   *ui.Signal[string]
+	terminalThemeLight  *ui.Signal[string]
+	terminalThemeDark   *ui.Signal[string]
+	terminalPicker      *terminalThemePickerState
 	fontFamily          *ui.Signal[string]
 	fontSize            *ui.Signal[string]
 	localShellOption    *ui.Signal[string]
@@ -59,6 +65,12 @@ type settingsForm struct {
 
 func newSettingsForm() *settingsForm {
 	f := &settingsForm{
+		appTheme:            ui.NewSignal(model.ThemePresetNewYork),
+		appDark:             ui.NewSignal(false),
+		terminalThemeMode:   ui.NewSignal(model.TerminalThemeFollowApp),
+		terminalThemeLight:  ui.NewSignal(""),
+		terminalThemeDark:   ui.NewSignal(""),
+		terminalPicker:      newTerminalThemePickerState(),
 		fontFamily:          ui.NewSignal(""),
 		fontSize:            ui.NewSignal(fmt.Sprint(model.DefaultSettings().FontSize)),
 		localShellOption:    ui.NewSignal(uiT1170),
@@ -109,6 +121,7 @@ func newSettingsForm() *settingsForm {
 func (a *app) loadSettingsForm() {
 	s := a.settings()
 	f := a.settingsForm
+	a.loadThemeForm(s)
 	f.fontFamily.Set(s.FontFamily)
 	f.fontSize.Set(fmt.Sprint(s.FontSize))
 	a.loadLocalShellForm(s)
@@ -309,7 +322,9 @@ func (a *app) openSettings() {
 		a.settingsWin.Focus()
 		return
 	}
+	a.captureSettingsAppearance()
 	a.loadSettingsForm()
+	a.syncSettingsAppearanceDraft()
 	a.settingsOpen.Set(true)
 	if a.newSettingsWin == nil {
 		return
@@ -337,6 +352,10 @@ func intValue(sig *ui.Signal[string], fallback, min, max int) int {
 }
 
 func (a *app) saveSettingsForm() {
+	if !a.terminalThemeDraftValid() {
+		ui.Current().Toast(uiT1205)
+		return
+	}
 	if a.aiForm != nil {
 		old := a.settings().AI
 		candidate := a.aiSettingsFromForm()
@@ -350,9 +369,12 @@ func (a *app) saveSettingsForm() {
 func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	f := a.settingsForm
 	s := a.settings()
+	before := s
 	s.SideWidth = a.sideW.Peek()
 	s.FilePanelWidth = a.filePanelW.Peek()
-	s.Dark = a.dark.Peek()
+	s.ThemePreset = f.appTheme.Peek()
+	s.Dark = f.appDark.Peek()
+	s.TerminalTheme = a.terminalThemeDraft()
 	s.FontFamily = strings.TrimSpace(f.fontFamily.Peek())
 	if s.FontFamily == "" {
 		s.FontFamily = model.DefaultSettings().FontFamily
@@ -441,7 +463,9 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 		return
 	}
 	a.syncTrayForCloseBehavior(s.CloseBehavior)
-	a.dark.Set(s.Dark)
+	a.commitSettingsAppearance(s.ThemePreset, s.Dark)
+	a.terminalThemeSettings.Set(s.TerminalTheme)
+	a.reduceMotion.Set(s.ReduceMotion)
 	a.sideW.Set(s.SideWidth)
 	a.filePanelW.Set(s.FilePanelWidth)
 	a.collapsed.Set(s.Collapsed)
@@ -457,7 +481,9 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	a.refreshAIStatus()
 	a.refreshAssistantStatus()
 	a.refreshAIAuditRecords()
-	a.rev.Set(a.rev.Peek() + 1)
+	if settingsNeedStructuralRefresh(before, s) {
+		a.rev.Set(a.rev.Peek() + 1)
+	}
 	if s.AI.Enabled && a.aiStatus.Peek().State == "error" {
 		if ui.Current() != nil {
 			ui.Current().Toast(a.aiStatus.Peek().Error)
@@ -558,12 +584,14 @@ type settingsWindowHandle interface {
 	Destroy()
 	IsMinimized() bool
 	Restore()
+	SetBackgroundColor(string) error
 }
 
 type nativeSettingsWindow struct{ *mygo.Window }
 
 func (a *app) newNativeSettingsWindow(onClosed func()) settingsWindowHandle {
 	var win *mygo.Window
+	initialBackground := themeBackgroundHex(a.theme().Background)
 	win = mygo.NewWindow(mygo.WindowOptions{
 		Title:           "mterm — " + uiT329,
 		Width:           980,
@@ -572,13 +600,18 @@ func (a *app) newNativeSettingsWindow(onClosed func()) settingsWindowHandle {
 		MinHeight:       600,
 		Frameless:       true,
 		StateKey:        "mterm.settings",
-		BackgroundColor: "#F6F5F1",
+		BackgroundColor: initialBackground,
 		Content: ui.View(func() {
 			a.settingsWindowView()
 		}),
 	})
 	win.OnClosed(onClosed)
 	return nativeSettingsWindow{Window: win}
+}
+
+func (a *app) cancelSettingsWindow() {
+	a.restoreSettingsAppearance()
+	a.closeSettingsWindow()
 }
 
 func (a *app) closeSettingsWindow() {
@@ -601,6 +634,10 @@ func (a *app) settingsWindowClosed(win settingsWindowHandle) {
 	if a.settingsWin != nil && a.settingsWin == win {
 		a.settingsWin = nil
 	}
+	a.restoreSettingsAppearance()
+	if a.settingsForm != nil && a.settingsForm.terminalPicker != nil {
+		a.settingsForm.terminalPicker.open.Set(false)
+	}
 	a.settingsOpen.Set(false)
 	a.resetOpen.Set(false)
 	a.aiConfirmOpen.Set(false)
@@ -608,6 +645,7 @@ func (a *app) settingsWindowClosed(win settingsWindowHandle) {
 }
 
 func (a *app) destroySettingsWindow() {
+	a.discardSettingsPreview()
 	win := a.settingsWin
 	a.settingsWin = nil
 	a.settingsOpen.Set(false)
@@ -622,10 +660,23 @@ func (a *app) settingsWindowView() {
 		case a.resetOpen.Peek():
 			a.resetOpen.Set(false)
 		default:
-			a.closeSettingsWindow()
+			a.cancelSettingsWindow()
 		}
 	})
+	if f := a.settingsForm; f != nil {
+		ui.Watch(func() settingsAppearanceValue {
+			return settingsAppearanceValue{preset: f.appTheme.Get(), dark: f.appDark.Get()}
+		}, func(value, _ settingsAppearanceValue) {
+			if a.settingsOpen.Peek() {
+				a.applyAppearancePreview(value.preset, value.dark)
+			}
+		})
+		ui.Watch(f.terminalThemeMode.Get, func(mode, _ string) {
+			a.ensureTerminalThemeModeDefaults(mode)
+		})
+	}
 	ui.Dynamic(func() {
+		a.appTheme.Get()
 		a.dark.Get()
 		a.applyTheme()
 	})
@@ -642,6 +693,7 @@ func (a *app) settingsWindowView() {
 	a.resetSettingsDialog()
 	a.aiHighRiskConfirmDialog()
 	a.aiProviderConfirmDialog()
+	a.terminalThemePickerDialog()
 }
 
 func (a *app) settingsTitleBar() {
@@ -655,7 +707,7 @@ func (a *app) settingsTitleBar() {
 			s.Align(s.Center), s.Justify(s.Center), s.Background(s.Transparent), s.BorderWidth(0),
 			s.TextColor(s.Palette.TextMuted), s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-		)).OnClick(a.closeSettingsWindow).Children(func() {
+		)).OnClick(a.cancelSettingsWindow).Children(func() {
 			ui.Icon(iconX).Style(iconStyle(15))
 		})
 	})
@@ -665,7 +717,7 @@ func (a *app) settingsNavigation() {
 	items := []string{uiT445, uiT446, uiT706, uiT447, uiT1036, uiT1037, uiT448, uiT184, uiT1120}
 	ui.Column().Style(s.Width(176), s.NoShrink(true), s.Gap(2), s.Padding(6), s.Background(s.Palette.Surface),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(12),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.08)})).Children(func() {
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: a.appTokens().ShadowPanel})).Children(func() {
 		for i, label := range items {
 			i, label := i, label
 			ui.Button(label).Style(s.Of(s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.NoShrink(true),
@@ -715,10 +767,10 @@ func (a *app) settingsFooter() {
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 24), s.Gap(8), s.Background(s.Palette.Surface),
 			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			if a.settingsTab.Get() == settingsAboutTab {
-				ui.PrimaryButton(uiT1044).OnClick(a.closeSettingsWindow)
+				ui.PrimaryButton(uiT1044).OnClick(a.cancelSettingsWindow)
 				return
 			}
-			a.outlineButton(uiT098, a.closeSettingsWindow)
+			a.outlineButton(uiT098, a.cancelSettingsWindow)
 			ui.PrimaryButton(uiT050).OnClick(a.saveSettingsForm)
 		})
 	})
@@ -733,7 +785,7 @@ func settingsPageHeader(title, description string) func() {
 	}
 }
 
-func settingsSection(title, description string, rows ...settingsRowView) func() {
+func (a *app) settingsSection(title, description string, rows ...settingsRowView) func() {
 	return func() {
 		ui.Column().Style(s.Gap(0)).Children(func() {
 			ui.Column().Style(s.Gap(2), s.Padding(0, 0, 10, 0)).Children(func() {
@@ -744,7 +796,7 @@ func settingsSection(title, description string, rows ...settingsRowView) func() 
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border), s.Radius(12), s.Overflow(s.Clip),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.06)})).Children(func() {
+				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: a.appTokens().ShadowSoft})).Children(func() {
 				for i, row := range rows {
 					if i > 0 {
 						ui.Divider()
@@ -793,26 +845,8 @@ func (a *app) settingsGeneralPage() {
 			ui.Text(a.settingsWarn).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.Warning), s.Grow(1)))
 		})
 	}
-	settingsSection(uiT459, uiT460,
-		settingsRowView{
-			label:       uiT399,
-			description: uiT400,
-			control: func() {
-				ui.Button(func() string {
-					if a.dark.Peek() {
-						return uiT084
-					}
-					return uiT085
-				}()).Style(s.Of(s.Height(30), s.Padding(0, 12), s.Radius(6), s.FontSize(12), s.NoShrink(true),
-					s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong),
-					s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)))).OnClick(func() {
-					a.dark.Set(!a.dark.Peek())
-					a.applyTheme()
-				})
-			},
-		},
-	)()
-	settingsSection(uiT461, uiT462,
+	a.settingsAppearanceSection()
+	a.settingsSection(uiT461, uiT462,
 		settingsRowView{label: uiT078, description: uiT499, control: func() { ui.Switch(f.reduceMotion, "") }},
 		settingsRowView{label: uiT069, description: uiT498, control: func() { ui.Switch(f.confirmAll, "") }},
 		settingsRowView{
@@ -823,7 +857,7 @@ func (a *app) settingsGeneralPage() {
 			},
 		},
 	)()
-	settingsSection(uiT463, uiT464,
+	a.settingsSection(uiT463, uiT464,
 		settingsRowView{
 			label:       uiT126,
 			description: uiT491,
@@ -845,7 +879,10 @@ func (a *app) settingsTerminalPage() {
 	f := a.settingsForm
 	settingsPageHeader(uiT451, uiT452)()
 	a.localShellSettingsSection()
-	settingsSection(uiT465, uiT466,
+	ui.Dynamic(func() {
+		a.settingsTerminalThemeSection()
+	})
+	a.settingsSection(uiT465, uiT466,
 		settingsRowView{
 			label:       uiT265,
 			description: uiT493,
@@ -880,7 +917,7 @@ func (a *app) settingsTerminalPage() {
 			},
 		},
 	)()
-	settingsSection(uiT467, uiT468,
+	a.settingsSection(uiT467, uiT468,
 		settingsRowView{
 			label:       uiT026,
 			description: uiT494,
@@ -896,7 +933,7 @@ func (a *app) settingsTerminalPage() {
 			},
 		},
 	)()
-	settingsSection(uiT469, uiT470,
+	a.settingsSection(uiT469, uiT470,
 		settingsRowView{label: uiT175, control: func() { ui.Switch(f.reconnect, "") }},
 		settingsRowView{
 			label:       uiT240,
@@ -932,7 +969,7 @@ func (a *app) resetTransferFormDefaults() {
 func (a *app) settingsTransferPage() {
 	f := a.settingsForm
 	settingsPageHeader(uiT706, uiT707)()
-	settingsSection(uiT711, uiT712,
+	a.settingsSection(uiT711, uiT712,
 		settingsRowView{
 			label:       uiT708,
 			description: uiT709,
@@ -975,7 +1012,7 @@ func (a *app) settingsTransferPage() {
 			},
 		},
 	)()
-	settingsSection(uiT737, uiT738,
+	a.settingsSection(uiT737, uiT738,
 		settingsRowView{label: uiT739, description: uiT740, control: func() { ui.Switch(f.transferAuto, "") }},
 		settingsRowView{
 			label:       uiT729,
@@ -1027,7 +1064,7 @@ func (a *app) settingsTransferPage() {
 			},
 		},
 	)()
-	settingsSection(uiT741, "",
+	a.settingsSection(uiT741, "",
 		settingsRowView{
 			label:       uiT769,
 			description: uiT742,
@@ -1036,7 +1073,7 @@ func (a *app) settingsTransferPage() {
 			},
 		},
 	)()
-	settingsSection(uiT755, uiT763,
+	a.settingsSection(uiT755, uiT763,
 		settingsRowView{
 			label:       uiT756,
 			description: transferEffectiveSummary(a.settings().Transfer),
@@ -1054,7 +1091,7 @@ func (a *app) settingsTransferPage() {
 func (a *app) settingsSecurityPage() {
 	f := a.settingsForm
 	settingsPageHeader(uiT453, uiT454)()
-	settingsSection(uiT471, uiT472,
+	a.settingsSection(uiT471, uiT472,
 		settingsRowView{
 			label:       uiT017,
 			description: uiT503,
@@ -1070,7 +1107,7 @@ func (a *app) settingsSecurityPage() {
 			},
 		},
 	)()
-	settingsSection(uiT473, "",
+	a.settingsSection(uiT473, "",
 		settingsRowView{
 			label:       uiT109,
 			description: uiT014 + "\n" + uiT505,
@@ -1086,7 +1123,7 @@ func (a *app) settingsSecurityPage() {
 
 func (a *app) settingsDataPage() {
 	settingsPageHeader(uiT455, uiT456)()
-	settingsSection(uiT475, uiT476,
+	a.settingsSection(uiT475, uiT476,
 		settingsRowView{
 			label: uiT481,
 			description: func() string {
@@ -1108,20 +1145,20 @@ func (a *app) settingsDataPage() {
 			},
 		},
 	)()
-	settingsSection(uiT477, uiT478,
+	a.settingsSection(uiT477, uiT478,
 		settingsRowView{
 			label:       uiT139,
 			description: uiT487,
 			control: func() {
 				a.outlineButton(uiT139, func() {
-					a.closeSettingsWindow()
+					a.cancelSettingsWindow()
 					a.nav.Set(0)
 					a.openKeyManagement()
 				})
 			},
 		},
 	)()
-	settingsSection(uiT479, uiT480,
+	a.settingsSection(uiT479, uiT480,
 		settingsRowView{
 			label:       uiT388,
 			description: uiT480,
@@ -1145,7 +1182,7 @@ func (a *app) settingsShortcutsPage() {
 			})
 		}
 	}
-	settingsSection(uiT489, uiT490, rows...)()
+	a.settingsSection(uiT489, uiT490, rows...)()
 }
 
 func (a *app) resetSettings() {
@@ -1157,7 +1194,9 @@ func (a *app) resetSettings() {
 		ui.Current().Toast(err.Error())
 		return
 	}
-	a.dark.Set(s.Dark)
+	a.commitSettingsAppearance(s.ThemePreset, s.Dark)
+	a.terminalThemeSettings.Set(s.TerminalTheme)
+	a.reduceMotion.Set(s.ReduceMotion)
 	a.sideW.Set(s.SideWidth)
 	a.filePanelW.Set(s.FilePanelWidth)
 	a.collapsed.Set(s.Collapsed)

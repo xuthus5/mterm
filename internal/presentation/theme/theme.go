@@ -7,67 +7,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// newYorkTheme is mterm's warm editorial theme. The light palette is the
-// product default; the dark palette keeps the same paper-and-ink hierarchy
-// instead of switching to a saturated developer-tool palette.
+// NewYork returns the default application framework theme.
 func NewYork(dark bool) *ui.Theme {
-	if dark {
-		t := ui.DarkTheme()
-		t.Background = style.Hex("#101113")
-		t.Surface = style.Hex("#16181B")
-		t.SurfaceHover = style.Hex("#1E2125")
-		t.SurfacePressed = style.Hex("#25292E")
-		t.Border = style.Hex("#2A2E33")
-		t.BorderStrong = style.Hex("#5C626B")
-		t.Text = style.Hex("#F3F1EB")
-		t.TextMuted = style.Hex("#9B978E")
-		t.Accent = style.Hex("#7EA6E8")
-		t.AccentHover = style.Hex("#9BBBF0")
-		t.AccentPressed = style.Hex("#6490D5")
-		t.AccentText = style.Hex("#0C1523")
-		t.Danger = style.Hex("#FF7A6E")
-		t.Warning = style.Hex("#E5B454")
-		t.Success = style.Hex("#70C99A")
-		t.Selection = style.RGBA(126, 166, 232, 0.28)
-		t.Focus = style.RGBA(126, 166, 232, 0.62)
-		t.Scrollbar = style.RGBA(255, 255, 255, 0.18)
-		t.Inverse = style.Hex("#F3F1EB")
-		t.InverseText = style.Hex("#101113")
-		t.Radius = 4
-		t.Spacing = 4
-		t.ScrollbarWidth = 8
-		t.FocusRingWidth = 2
-		t.FocusRingOffset = 1
-		return t
-	}
-
-	t := ui.LightTheme()
-	t.Background = style.Hex("#F6F5F1")
-	t.Surface = style.Hex("#FBFAF7")
-	t.SurfaceHover = style.Hex("#EFEEE8")
-	t.SurfacePressed = style.Hex("#E6E4DD")
-	t.Border = style.Hex("#D8D4C9")
-	t.BorderStrong = style.Hex("#8A857A")
-	t.Text = style.Hex("#171716")
-	t.TextMuted = style.Hex("#6E6B63")
-	t.Accent = style.Hex("#1D5AA6")
-	t.AccentHover = style.Hex("#174A89")
-	t.AccentPressed = style.Hex("#123C70")
-	t.AccentText = style.Hex("#FFFFFF")
-	t.Danger = style.Hex("#B42318")
-	t.Warning = style.Hex("#9A5B00")
-	t.Success = style.Hex("#177245")
-	t.Selection = style.RGBA(29, 90, 166, 0.18)
-	t.Focus = style.RGBA(29, 90, 166, 0.52)
-	t.Scrollbar = style.RGBA(0, 0, 0, 0.18)
-	t.Inverse = style.Hex("#171716")
-	t.InverseText = style.Hex("#FBFAF7")
-	t.Radius = 4
-	t.Spacing = 4
-	t.ScrollbarWidth = 8
-	t.FocusRingWidth = 2
-	t.FocusRingOffset = 1
-	return t
+	return ResolveAppTheme(AppThemeNewYork, dark).Theme
 }
 
 // newYorkTerminalTheme uses a warm paper canvas in light mode and an ink

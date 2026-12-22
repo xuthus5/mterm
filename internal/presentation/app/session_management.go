@@ -482,7 +482,7 @@ func (a *app) saveGroupForm() {
 
 func (a *app) groupFormDialog() {
 	ui.Dialog(a.groupFormOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(420))
+		panel.Style(a.dialogStyle(420))
 		editing := a.groupFormEditID != ""
 		title := uiT838
 		action := uiT837

@@ -12,7 +12,7 @@ import (
 
 func (a *app) keyDialog() {
 	ui.Dialog(a.keyOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(560))
+		panel.Style(a.dialogStyle(560))
 		ui.Text(uiT272).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.Text(uiT293).Style(muted12)
 		ui.TextInput(a.keyName).Placeholder("id_ed25519").Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))

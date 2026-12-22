@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -56,6 +57,16 @@ func TestOpenCreatesPrivateDatabaseAndBuckets(t *testing.T) {
 		if string(raw) != "3" {
 			t.Fatalf("schema_version = %q, want 3", string(raw))
 		}
+		top := 0
+		if err := tx.ForEach(func(_ []byte, _ *bolt.Bucket) error {
+			top++
+			return nil
+		}); err != nil {
+			return err
+		}
+		if top != len(buckets) {
+			t.Fatalf("bucket count = %d, want %d", top, len(buckets))
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -106,6 +117,9 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	cfg.HistoryEnabled = true
 	cfg.ReduceMotion = true
 	cfg.CloseBehavior = model.CloseBehaviorTray
+	cfg.TerminalTheme = model.TerminalThemeSettings{
+		Mode: model.TerminalThemeDual, Light: "Catppuccin Latte", Dark: "Catppuccin Mocha",
+	}
 	cfg.Shortcuts = map[string]string{"terminal.copy": "Ctrl+Alt+c"}
 	cfg.Transfer.NoProgressSecs = 0
 	cfg.Transfer.MaxRetries = 6
@@ -124,6 +138,12 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 		}
 		if b.Get([]byte("settings")) != nil || b.Get([]byte("all")) != nil {
 			t.Fatal("settings stored as one global document")
+		}
+		if !bytes.Contains(b.Get([]byte(settingsTerminal)), []byte(`"theme"`)) {
+			t.Fatal("terminal theme is missing from settings/terminal")
+		}
+		if bytes.Contains(b.Get([]byte(settingsUI)), []byte(`"terminalTheme"`)) {
+			t.Fatal("terminal theme leaked into settings/ui")
 		}
 		return nil
 	}); err != nil {
@@ -151,6 +171,8 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	invalid.LocalShell = "bad\x00shell"
 	invalid.RightClickAction = "invalid"
 	invalid.CloseBehavior = "invalid"
+	invalid.ThemePreset = "not-a-preset"
+	invalid.TerminalTheme = model.TerminalThemeSettings{Mode: "invalid", Light: "../bad"}
 	invalid.Transfer.MaxRetries = 99
 	if err := reopened.SaveSettings(invalid); err != nil {
 		t.Fatal(err)
@@ -162,11 +184,41 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	def := model.DefaultSettings()
 	if fixed.SideWidth != def.SideWidth || fixed.FontSize != def.FontSize || fixed.LocalShell != def.LocalShell ||
 		fixed.RightClickAction != def.RightClickAction ||
-		fixed.CloseBehavior != def.CloseBehavior || fixed.Transfer.MaxRetries != def.Transfer.MaxRetries {
+		fixed.CloseBehavior != def.CloseBehavior || fixed.Transfer.MaxRetries != def.Transfer.MaxRetries ||
+		fixed.TerminalTheme.Mode != model.TerminalThemeFollowApp || fixed.ThemePreset != "not-a-preset" {
 		t.Fatalf("invalid settings were not normalized: %+v", fixed)
 	}
 	if len(reopened.Warnings()) == 0 {
 		t.Fatal("normalization warnings were not recorded")
+	}
+}
+
+func TestLegacyTerminalSettingsWithoutThemeDefaultToFollowApp(t *testing.T) {
+	s, _ := openTestStore(t)
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketSettings))
+		var group map[string]any
+		if err := json.Unmarshal(b.Get([]byte(settingsTerminal)), &group); err != nil {
+			return err
+		}
+		delete(group, "theme")
+		raw, err := encode(group)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(settingsTerminal), raw)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TerminalTheme != (model.TerminalThemeSettings{Mode: model.TerminalThemeFollowApp}) {
+		t.Fatalf("legacy terminal theme = %+v", got.TerminalTheme)
+	}
+	if got.ThemePreset != model.ThemePresetNewYork || got.Dark {
+		t.Fatalf("legacy appearance = preset %q dark %v", got.ThemePreset, got.Dark)
 	}
 }
 

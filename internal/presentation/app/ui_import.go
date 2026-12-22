@@ -49,7 +49,7 @@ func importDiagnostics(diags []sshconfig.Diagnostic) string {
 
 func (a *app) importConfigDialog() {
 	ui.Dialog(a.importOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(680))
+		panel.Style(a.dialogStyle(680))
 		ui.Text(uiT140).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.Text(uiT287).Style(muted12)
 		hosts := a.importPreview.Get()
@@ -112,7 +112,7 @@ func (a *app) openQuickConnect() {
 
 func (a *app) quickConnectDialog() {
 	ui.Dialog(a.quickOpen, func(panel ui.Element) {
-		panel.Style(newYorkDialogStyle(460))
+		panel.Style(a.dialogStyle(460))
 		ui.Text(uiT187).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
 		ui.Text(uiT354).Style(muted12)
 		ui.TextInput(a.quickText).Placeholder("root@10.0.0.10:22").OnSubmit(a.submitQuickConnect).

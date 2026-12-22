@@ -38,17 +38,18 @@ type settingsUIDTO struct {
 }
 
 type settingsTerminalDTO struct {
-	FontFamily            string  `json:"fontFamily"`
-	FontSize              float32 `json:"fontSize"`
-	LocalShell            string  `json:"localShell,omitempty"`
-	Scrollback            int     `json:"scrollback"`
-	CursorStyle           string  `json:"cursorStyle"`
-	CursorBlink           bool    `json:"cursorBlink"`
-	PaddingX              int     `json:"paddingX"`
-	PaddingY              int     `json:"paddingY"`
-	CopyOnSelect          bool    `json:"copyOnSelect"`
-	RightClickAction      string  `json:"rightClickAction"`
-	TerminalConfigVersion int     `json:"terminalConfigVersion"`
+	FontFamily            string                      `json:"fontFamily"`
+	FontSize              float32                     `json:"fontSize"`
+	LocalShell            string                      `json:"localShell,omitempty"`
+	Scrollback            int                         `json:"scrollback"`
+	CursorStyle           string                      `json:"cursorStyle"`
+	CursorBlink           bool                        `json:"cursorBlink"`
+	PaddingX              int                         `json:"paddingX"`
+	PaddingY              int                         `json:"paddingY"`
+	CopyOnSelect          bool                        `json:"copyOnSelect"`
+	RightClickAction      string                      `json:"rightClickAction"`
+	TerminalConfigVersion int                         `json:"terminalConfigVersion"`
+	Theme                 model.TerminalThemeSettings `json:"theme,omitempty"`
 }
 
 type settingsConnectionDTO struct {
@@ -85,7 +86,7 @@ func defaultSettingsGroups() map[string]any {
 			LocalShell:  s.LocalShell,
 			CursorStyle: s.CursorStyle, CursorBlink: s.CursorBlink, PaddingX: s.PaddingX,
 			PaddingY: s.PaddingY, CopyOnSelect: s.CopyOnSelect, RightClickAction: s.RightClickAction,
-			TerminalConfigVersion: s.TerminalConfigVersion,
+			TerminalConfigVersion: s.TerminalConfigVersion, Theme: s.TerminalTheme,
 		},
 		settingsConnection: settingsConnectionDTO{
 			KeepaliveSecs: s.KeepaliveSecs, Reconnect: s.Reconnect, ConnectSecs: s.ConnectSecs,
@@ -124,7 +125,7 @@ func encodeSettingsGroups(v model.Settings) (map[string][]byte, error) {
 		LocalShell:  v.LocalShell,
 		CursorStyle: v.CursorStyle, CursorBlink: v.CursorBlink, PaddingX: v.PaddingX,
 		PaddingY: v.PaddingY, CopyOnSelect: v.CopyOnSelect, RightClickAction: v.RightClickAction,
-		TerminalConfigVersion: v.TerminalConfigVersion,
+		TerminalConfigVersion: v.TerminalConfigVersion, Theme: v.TerminalTheme,
 	}
 	dto[settingsConnection] = settingsConnectionDTO{
 		KeepaliveSecs: v.KeepaliveSecs, Reconnect: v.Reconnect, ConnectSecs: v.ConnectSecs,
@@ -224,7 +225,7 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 		LocalShell:  s.LocalShell,
 		CursorStyle: s.CursorStyle, CursorBlink: s.CursorBlink, PaddingX: s.PaddingX,
 		PaddingY: s.PaddingY, CopyOnSelect: s.CopyOnSelect, RightClickAction: s.RightClickAction,
-		TerminalConfigVersion: s.TerminalConfigVersion,
+		TerminalConfigVersion: s.TerminalConfigVersion, Theme: s.TerminalTheme,
 	}
 	connection := settingsConnectionDTO{
 		KeepaliveSecs: s.KeepaliveSecs, Reconnect: s.Reconnect, ConnectSecs: s.ConnectSecs,
@@ -295,6 +296,7 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 		CursorBlink: terminal.CursorBlink, PaddingX: terminal.PaddingX, PaddingY: terminal.PaddingY,
 		CopyOnSelect: terminal.CopyOnSelect, RightClickAction: terminal.RightClickAction,
 		TerminalConfigVersion: terminal.TerminalConfigVersion,
+		TerminalTheme:         terminal.Theme,
 		KeepaliveSecs:         connection.KeepaliveSecs, Reconnect: connection.Reconnect,
 		ConnectSecs: connection.ConnectSecs, ReconnectMax: connection.ReconnectMax,
 		ReconnectBaseSecs: connection.ReconnectBaseSecs, KeepaliveFails: connection.KeepaliveFails,
