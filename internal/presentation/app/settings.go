@@ -39,6 +39,7 @@ type settingsForm struct {
 	reconnect           *ui.Signal[bool]
 	reconnectMax        *ui.Signal[string]
 	reconnectBase       *ui.Signal[string]
+	reconnectContent    *ui.Signal[string]
 	keepaliveFail       *ui.Signal[string]
 	confirmAll          *ui.Signal[bool]
 	reduceMotion        *ui.Signal[bool]
@@ -89,6 +90,7 @@ func newSettingsForm() *settingsForm {
 		reconnect:           ui.NewSignal(false),
 		reconnectMax:        ui.NewSignal("5"),
 		reconnectBase:       ui.NewSignal("1"),
+		reconnectContent:    ui.NewSignal(reconnectContentLabel(model.ReconnectContentClear)),
 		keepaliveFail:       ui.NewSignal("3"),
 		confirmAll:          ui.NewSignal(true),
 		reduceMotion:        ui.NewSignal(false),
@@ -139,6 +141,7 @@ func (a *app) loadSettingsForm() {
 	f.reconnect.Set(s.Reconnect)
 	f.reconnectMax.Set(fmt.Sprint(s.ReconnectMax))
 	f.reconnectBase.Set(fmt.Sprint(s.ReconnectBaseSecs))
+	f.reconnectContent.Set(reconnectContentLabel(s.ReconnectContent))
 	f.keepaliveFail.Set(fmt.Sprint(s.KeepaliveFails))
 	f.confirmAll.Set(s.ConfirmCloseAll)
 	f.agentForward.Set(s.AgentForwarding)
@@ -407,6 +410,7 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	s.Reconnect = f.reconnect.Peek()
 	s.ReconnectMax = intValue(f.reconnectMax, 5, 1, 100)
 	s.ReconnectBaseSecs = intValue(f.reconnectBase, 1, 1, 300)
+	s.ReconnectContent = reconnectContentMode(f.reconnectContent.Peek())
 	s.KeepaliveFails = intValue(f.keepaliveFail, 3, 1, 100)
 	s.ConfirmCloseAll = f.confirmAll.Peek()
 	s.AgentForwarding = f.agentForward.Peek()
@@ -481,6 +485,9 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	a.refreshAIStatus()
 	a.refreshAssistantStatus()
 	a.refreshAIAuditRecords()
+	if s.ReconnectContent == model.ReconnectContentClear && a.connections() != nil {
+		a.connections().ClearReconnectContent()
+	}
 	if settingsNeedStructuralRefresh(before, s) {
 		a.rev.Set(a.rev.Peek() + 1)
 	}
@@ -546,6 +553,22 @@ func closeBehaviorMode(label string) string {
 		return model.CloseBehaviorTray
 	}
 	return model.CloseBehaviorQuit
+}
+
+func reconnectContentOptions() []string { return []string{uiT1232, uiT1233} }
+
+func reconnectContentLabel(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), model.ReconnectContentPreserve) || strings.TrimSpace(mode) == uiT1232 {
+		return uiT1232
+	}
+	return uiT1233
+}
+
+func reconnectContentMode(label string) string {
+	if strings.TrimSpace(label) == uiT1232 || strings.EqualFold(strings.TrimSpace(label), model.ReconnectContentPreserve) {
+		return model.ReconnectContentPreserve
+	}
+	return model.ReconnectContentClear
 }
 
 func rightClickAction(s model.Settings) terminalRightClickAlias {
@@ -935,6 +958,13 @@ func (a *app) settingsTerminalPage() {
 	)()
 	a.settingsSection(uiT469, uiT470,
 		settingsRowView{label: uiT175, control: func() { ui.Switch(f.reconnect, "") }},
+		settingsRowView{
+			label:       uiT1231,
+			description: uiT1234,
+			control: func() {
+				ui.Select(f.reconnectContent, reconnectContentOptions()).Label(uiT1231).Style(s.Width(180), s.Height(32))
+			},
+		},
 		settingsRowView{
 			label:       uiT240,
 			description: uiT500,

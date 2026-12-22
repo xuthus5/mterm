@@ -132,6 +132,7 @@ type Settings struct {
 	ConfirmCloseAll       bool                  `json:"confirmCloseAll"`
 	ReconnectMax          int                   `json:"reconnectMax"`
 	ReconnectBaseSecs     int                   `json:"reconnectBaseSecs"`
+	ReconnectContent      string                `json:"reconnectContent,omitempty"`
 	KeepaliveFails        int                   `json:"keepaliveFails"`
 	AgentForwarding       bool                  `json:"agentForwarding"`
 	HistoryEnabled        bool                  `json:"historyEnabled"`
@@ -239,6 +240,15 @@ const (
 )
 
 const (
+	// ReconnectContentPreserve keeps the previous terminal screen and
+	// scrollback when a new connection replaces the disconnected terminal.
+	ReconnectContentPreserve = "preserve"
+	// ReconnectContentClear starts the reconnected terminal with an empty
+	// screen and scrollback.
+	ReconnectContentClear = "clear"
+)
+
+const (
 	// DefaultTerminalFontFamily is the default terminal font stack used for
 	// new installations and reset settings.
 	DefaultTerminalFontFamily = "Consolas,'Courier New','Droid Sans Mono', monospace"
@@ -277,6 +287,7 @@ func DefaultSettings() Settings {
 		ConfirmCloseAll:       true,
 		ReconnectMax:          5,
 		ReconnectBaseSecs:     1,
+		ReconnectContent:      ReconnectContentClear,
 		KeepaliveFails:        3,
 		AgentForwarding:       false,
 		HistoryEnabled:        false,

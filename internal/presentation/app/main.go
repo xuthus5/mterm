@@ -1917,6 +1917,10 @@ func (a *app) pasteIntoTerminal() {
 }
 
 func (a *app) clearActiveTerminal() {
+	_, key, ok := a.currentPane()
+	if c := a.connections(); ok && c != nil {
+		c.DiscardReconnectContent(key)
+	}
 	if t := a.currentPaneTerm(); t != nil {
 		t.ClearScreen()
 	}

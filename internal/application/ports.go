@@ -231,6 +231,8 @@ type Terminal interface {
 	Send(data []byte)
 	Dir() string
 	ClearScreen() bool
+	Snapshot() []byte
+	Feed(data []byte)
 	CopySelection() bool
 	SelectionText() (string, bool)
 	Paste(text string)

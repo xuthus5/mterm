@@ -42,6 +42,37 @@ func TestDefaultThemeSettings(t *testing.T) {
 	}
 }
 
+func TestReconnectContentNormalization(t *testing.T) {
+	def := DefaultSettings()
+	if def.ReconnectContent != ReconnectContentClear {
+		t.Fatalf("default reconnect content = %q, want %q", def.ReconnectContent, ReconnectContentClear)
+	}
+	cases := []struct {
+		name     string
+		in       string
+		want     string
+		wantWarn bool
+	}{
+		{name: "empty", in: "", want: ReconnectContentClear},
+		{name: "clear", in: ReconnectContentClear, want: ReconnectContentClear},
+		{name: "preserve", in: ReconnectContentPreserve, want: ReconnectContentPreserve},
+		{name: "invalid", in: "keep-buffer", want: ReconnectContentClear, wantWarn: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := def
+			settings.ReconnectContent = tc.in
+			got, warnings := NormalizeSettings(settings)
+			if got.ReconnectContent != tc.want {
+				t.Fatalf("reconnect content = %q, want %q", got.ReconnectContent, tc.want)
+			}
+			if tc.wantWarn != (len(warnings) > 0) {
+				t.Fatalf("warnings = %v, wantWarn=%v", warnings, tc.wantWarn)
+			}
+		})
+	}
+}
+
 func TestTerminalThemeNormalization(t *testing.T) {
 	base := DefaultSettings()
 	cases := []struct {

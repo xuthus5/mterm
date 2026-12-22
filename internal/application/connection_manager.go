@@ -179,6 +179,7 @@ type ConnectionManager struct {
 	retryCount  map[string]int
 	retryTimers map[string]*time.Timer
 	retryGen    map[string]int
+	snapshots   map[string][]byte
 	workers     sync.WaitGroup
 	watchers    map[string]*terminalWatch
 }
@@ -208,6 +209,7 @@ func NewConnectionManager(deps ConnectionManagerDeps) *ConnectionManager {
 		retryCount:     map[string]int{},
 		retryTimers:    map[string]*time.Timer{},
 		retryGen:       map[string]int{},
+		snapshots:      map[string][]byte{},
 		watchers:       map[string]*terminalWatch{},
 	}
 }
@@ -602,9 +604,36 @@ func (m *ConnectionManager) dial(key string, attempt *dialAttempt) {
 		return
 	}
 	old := m.terms[key]
+	saved := append([]byte(nil), m.snapshots[key]...)
+	m.mu.Unlock()
+
+	if cfg.ReconnectContent == model.ReconnectContentPreserve {
+		snapshot := saved
+		if old != nil && old != term {
+			if current := old.Snapshot(); len(current) > 0 {
+				snapshot = append([]byte(nil), current...)
+			}
+		}
+		if len(snapshot) > 0 {
+			term.Feed(snapshot)
+		}
+	}
+
+	m.mu.Lock()
+	if m.attempts[key] != attempt {
+		if m.conns[key] == conn {
+			delete(m.conns, key)
+			delete(m.transports, key)
+		}
+		m.mu.Unlock()
+		_ = term.Close()
+		_ = conn.Close()
+		return
+	}
 	m.terms[key] = term
 	m.watchers[key] = watch
 	delete(m.attempts, key)
+	delete(m.snapshots, key)
 	m.mu.Unlock()
 	if watch.closing.Load() {
 		return
@@ -779,6 +808,17 @@ func (m *ConnectionManager) terminalEnded(key string, term Terminal, watch *term
 	}
 	m.emitState(ConnectionState{Key: key, TabKey: tabKey, Status: "disconnected", Err: message, ExitCode: code})
 	cfg := m.settingsValue()
+	if !local && cfg.ReconnectContent == model.ReconnectContentPreserve && term != nil {
+		if snapshot := term.Snapshot(); len(snapshot) > 0 {
+			m.mu.Lock()
+			m.snapshots[key] = append([]byte(nil), snapshot...)
+			m.mu.Unlock()
+		}
+	} else {
+		m.mu.Lock()
+		delete(m.snapshots, key)
+		m.mu.Unlock()
+	}
 	reconnect := !local && cfg.Reconnect && !transient
 	if current == term && !reconnect {
 		m.mu.Lock()
@@ -974,6 +1014,7 @@ func (m *ConnectionManager) Close(key string) {
 	delete(m.transients, key)
 	delete(m.locals, key)
 	delete(m.watchers, key)
+	delete(m.snapshots, key)
 	m.mu.Unlock()
 	if term != nil {
 		_ = term.Close()
@@ -1036,6 +1077,9 @@ func (m *ConnectionManager) CloseAll() {
 		for key := range m.hostsByKey {
 			visit(key)
 		}
+		for key := range m.snapshots {
+			visit(key)
+		}
 	})
 	m.mu.Unlock()
 	for _, key := range keys {
@@ -1069,6 +1113,7 @@ func (m *ConnectionManager) OpenLocalShell(key, tabKey string) error {
 	m.tabKeys[key] = tabKey
 	m.transients[key] = true
 	m.locals[key] = true
+	delete(m.snapshots, key)
 	m.mu.Unlock()
 	term, err := m.createTerminal(key, model.Host{}, nil, cfg, true, shellPath)
 	if err != nil {
@@ -1123,6 +1168,28 @@ func (m *ConnectionManager) SetTerminal(key string, term Terminal) {
 	}
 	m.mu.Lock()
 	m.terms[key] = term
+	delete(m.snapshots, key)
+	m.mu.Unlock()
+}
+
+// DiscardReconnectContent drops saved terminal content so a later reconnect
+// for key starts with a blank terminal.
+func (m *ConnectionManager) DiscardReconnectContent(key string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.snapshots, key)
+	m.mu.Unlock()
+}
+
+// ClearReconnectContent drops every saved terminal snapshot.
+func (m *ConnectionManager) ClearReconnectContent() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	clear(m.snapshots)
 	m.mu.Unlock()
 }
 

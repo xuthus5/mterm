@@ -989,6 +989,110 @@ func TestConnectionManagerReconnectsAfterTerminalExit(t *testing.T) {
 	f.services.Connections.Wait()
 }
 
+func TestReconnectTerminalContentModes(t *testing.T) {
+	const previous = "previous terminal screen and scrollback"
+	cases := []struct {
+		name     string
+		mode     string
+		auto     bool
+		discard  bool
+		wantFeed bool
+	}{
+		{name: "preserve-auto", mode: model.ReconnectContentPreserve, auto: true, wantFeed: true},
+		{name: "clear-auto", mode: model.ReconnectContentClear, auto: true},
+		{name: "preserve-manual", mode: model.ReconnectContentPreserve, wantFeed: true},
+		{name: "clear-manual", mode: model.ReconnectContentClear},
+		{name: "preserve-discard", mode: model.ReconnectContentPreserve, discard: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newServiceFixture(t)
+			cfg := model.DefaultSettings()
+			cfg.Reconnect = tc.auto
+			cfg.ReconnectMax = 2
+			cfg.ReconnectBaseSecs = 1
+			cfg.ReconnectContent = tc.mode
+			if err := f.services.Settings.Save(cfg); err != nil {
+				t.Fatal(err)
+			}
+			host, err := f.services.Hosts.Save(model.Host{ID: "h1", Name: "web", Addr: "10.0.0.1", User: "deploy"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.ssh.DialFunc = func(context.Context, SSHRequest) (SSHConn, error) {
+				return &fakes.SSHConn{TransportRef: &fakes.Transport{}}, nil
+			}
+			var mu sync.Mutex
+			var terminals []*fakes.Terminal
+			f.terminals.CreateFunc = func(TerminalSpec) (Terminal, error) {
+				term := fakes.NewTerminal()
+				mu.Lock()
+				if len(terminals) == 0 {
+					term.SnapshotValue = []byte(previous)
+				}
+				terminals = append(terminals, term)
+				mu.Unlock()
+				return term, nil
+			}
+			wait := func(what string, cond func() bool) {
+				t.Helper()
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					if cond() {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			terminalCount := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(terminals)
+			}
+			terminalAt := func(i int) *fakes.Terminal {
+				mu.Lock()
+				defer mu.Unlock()
+				return terminals[i]
+			}
+			f.services.Connections.Open(host.ID, host.ID, host, false)
+			wait("initial connection", func() bool {
+				return terminalCount() == 1 && f.services.Connections.State(host.ID).Status == "connected"
+			})
+			first := terminalAt(0)
+			_ = first.Close()
+			if tc.auto {
+				wait("automatic reconnect", func() bool {
+					return terminalCount() >= 2 && f.services.Connections.State(host.ID).Status == "connected"
+				})
+			} else {
+				wait("disconnect cleanup", func() bool {
+					return f.services.Connections.Terminal(host.ID) == nil &&
+						f.services.Connections.State(host.ID).Status == "disconnected"
+				})
+				if tc.discard {
+					f.services.Connections.DiscardReconnectContent(host.ID)
+				}
+				f.services.Connections.Open(host.ID, host.ID, host, false)
+				wait("manual reconnect", func() bool {
+					return terminalCount() >= 2 && f.services.Connections.State(host.ID).Status == "connected"
+				})
+			}
+			second := terminalAt(1)
+			feedCalls, fed := second.FeedResult()
+			if tc.wantFeed {
+				if feedCalls != 1 || string(fed) != previous {
+					t.Fatalf("reconnected terminal feed = calls:%d data:%q, want %q", feedCalls, fed, previous)
+				}
+			} else if feedCalls != 0 || len(fed) != 0 {
+				t.Fatalf("reconnected terminal unexpectedly received content: calls:%d data:%q", feedCalls, fed)
+			}
+			f.services.Connections.CloseAll()
+			f.services.Connections.Wait()
+		})
+	}
+}
+
 type testTunnelPort struct {
 	closed int
 }

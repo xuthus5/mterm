@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,32 @@ func TestTransientDisconnectKeepsTerminalBufferDuringReconnect(t *testing.T) {
 		t.Fatal("terminal buffer should be released when reconnect is disabled")
 	}
 	term.Close()
+}
+
+func TestTerminalSnapshotPreservesScreenTextAcrossReconnect(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Skipf("libghostty-vt unavailable: %v", err)
+	}
+	const sentinel = "MTERM_RECONNECT_SENTINEL"
+	old, err := terminal.New(terminal.Options{Conn: newInputRecorder(), NoExitMessage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	old.Feed([]byte(sentinel + "\r\n"))
+	snapshot := old.Snapshot()
+	if len(snapshot) == 0 {
+		t.Fatal("terminal snapshot is empty")
+	}
+	next, err := terminal.New(terminal.Options{Conn: newInputRecorder(), NoExitMessage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	next.Feed(snapshot)
+	if !strings.Contains(next.Text(), sentinel) {
+		t.Fatalf("new terminal text %q does not contain preserved sentinel", next.Text())
+	}
 }
 
 func TestSixtyFourSessionObjectsDoNotLeakGoroutines(t *testing.T) {

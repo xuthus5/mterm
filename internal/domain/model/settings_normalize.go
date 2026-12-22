@@ -133,6 +133,14 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 		v.ReconnectBaseSecs = def.ReconnectBaseSecs
 		warn("重连基础间隔")
 	}
+	switch v.ReconnectContent {
+	case "":
+		v.ReconnectContent = def.ReconnectContent
+	case ReconnectContentPreserve, ReconnectContentClear:
+	default:
+		v.ReconnectContent = def.ReconnectContent
+		warn("重连终端内容")
+	}
 	if v.KeepaliveFails < 1 || v.KeepaliveFails > 20 {
 		v.KeepaliveFails = def.KeepaliveFails
 		warn("keepalive 失败阈值")

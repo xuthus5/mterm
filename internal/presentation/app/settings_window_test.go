@@ -267,6 +267,48 @@ func TestSettingsTerminalMouseAndCopyOnSelect(t *testing.T) {
 	}
 }
 
+func TestSettingsReconnectContentOption(t *testing.T) {
+	a := uiAppFixture(t)
+	a.loadSettingsForm()
+	if got := a.settingsForm.reconnectContent.Peek(); got != uiT1233 {
+		t.Fatalf("default reconnect content label = %q, want %q", got, uiT1233)
+	}
+	if got := appSettings(a).ReconnectContent; got != model.ReconnectContentClear {
+		t.Fatalf("default reconnect content = %q", got)
+	}
+	a.settingsTab.Set(1)
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	scrollAssistantSettings(t, tt, 2000)
+	if _, ok := tt.Find(uiT1231); !ok {
+		t.Fatalf("terminal settings page is missing reconnect content row: %v", tt.Texts())
+	}
+	if _, ok := tt.Find(uiT1234); !ok {
+		t.Fatalf("terminal settings page is missing reconnect content description: %v", tt.Texts())
+	}
+	trigger, ok := tt.AccessByRole(ui.RolePopUpButton, uiT1231)
+	if !ok {
+		t.Fatal("reconnect content selector has no accessible label")
+	}
+	tt.ClickAt(trigger.Bounds.Center())
+	tt.Frame()
+	if err := tt.Click(uiT1232); err != nil {
+		t.Fatalf("choose preserve reconnect content: %v", err)
+	}
+	tt.Frame()
+	if got := a.settingsForm.reconnectContent.Peek(); got != uiT1232 {
+		t.Fatalf("selected reconnect content label = %q", got)
+	}
+	saveSettingsInTest(t, a)
+	if got := appSettings(a).ReconnectContent; got != model.ReconnectContentPreserve {
+		t.Fatalf("saved reconnect content = %q, want %q", got, model.ReconnectContentPreserve)
+	}
+	a.loadSettingsForm()
+	if got := a.settingsForm.reconnectContent.Peek(); got != uiT1232 {
+		t.Fatalf("reloaded reconnect content label = %q, want %q", got, uiT1232)
+	}
+}
+
 func TestTransferSettingsFormLoadsSavesAllFields(t *testing.T) {
 	a := uiAppFixture(t)
 	a.loadSettingsForm()

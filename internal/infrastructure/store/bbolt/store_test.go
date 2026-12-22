@@ -117,6 +117,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	cfg.HistoryEnabled = true
 	cfg.ReduceMotion = true
 	cfg.CloseBehavior = model.CloseBehaviorTray
+	cfg.ReconnectContent = model.ReconnectContentPreserve
 	cfg.TerminalTheme = model.TerminalThemeSettings{
 		Mode: model.TerminalThemeDual, Light: "Catppuccin Latte", Dark: "Catppuccin Mocha",
 	}
@@ -171,6 +172,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	invalid.LocalShell = "bad\x00shell"
 	invalid.RightClickAction = "invalid"
 	invalid.CloseBehavior = "invalid"
+	invalid.ReconnectContent = "invalid"
 	invalid.ThemePreset = "not-a-preset"
 	invalid.TerminalTheme = model.TerminalThemeSettings{Mode: "invalid", Light: "../bad"}
 	invalid.Transfer.MaxRetries = 99
@@ -185,7 +187,8 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	if fixed.SideWidth != def.SideWidth || fixed.FontSize != def.FontSize || fixed.LocalShell != def.LocalShell ||
 		fixed.RightClickAction != def.RightClickAction ||
 		fixed.CloseBehavior != def.CloseBehavior || fixed.Transfer.MaxRetries != def.Transfer.MaxRetries ||
-		fixed.TerminalTheme.Mode != model.TerminalThemeFollowApp || fixed.ThemePreset != "not-a-preset" {
+		fixed.TerminalTheme.Mode != model.TerminalThemeFollowApp || fixed.ThemePreset != "not-a-preset" ||
+		fixed.ReconnectContent != model.ReconnectContentClear {
 		t.Fatalf("invalid settings were not normalized: %+v", fixed)
 	}
 	if len(reopened.Warnings()) == 0 {
@@ -219,6 +222,32 @@ func TestLegacyTerminalSettingsWithoutThemeDefaultToFollowApp(t *testing.T) {
 	}
 	if got.ThemePreset != model.ThemePresetNewYork || got.Dark {
 		t.Fatalf("legacy appearance = preset %q dark %v", got.ThemePreset, got.Dark)
+	}
+}
+
+func TestLegacyConnectionSettingsWithoutReconnectContentDefaultToClear(t *testing.T) {
+	s, _ := openTestStore(t)
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketSettings))
+		var group map[string]any
+		if err := json.Unmarshal(b.Get([]byte(settingsConnection)), &group); err != nil {
+			return err
+		}
+		delete(group, "reconnectContent")
+		raw, err := encode(group)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(settingsConnection), raw)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReconnectContent != model.ReconnectContentClear {
+		t.Fatalf("legacy reconnect content = %q, want %q", got.ReconnectContent, model.ReconnectContentClear)
 	}
 }
 

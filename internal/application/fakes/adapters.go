@@ -360,6 +360,9 @@ type Terminal struct {
 	Input          []byte
 	Focused        bool
 	Cleared        bool
+	SnapshotValue  []byte
+	Fed            []byte
+	FeedCalls      int
 	Copied         bool
 	Selection      string
 	SelectionCalls int
@@ -409,6 +412,22 @@ func (t *Terminal) ClearScreen() bool {
 	t.Cleared = true
 	t.mu.Unlock()
 	return true
+}
+func (t *Terminal) Snapshot() []byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]byte(nil), t.SnapshotValue...)
+}
+func (t *Terminal) Feed(data []byte) {
+	t.mu.Lock()
+	t.Fed = append(t.Fed, data...)
+	t.FeedCalls++
+	t.mu.Unlock()
+}
+func (t *Terminal) FeedResult() (int, []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.FeedCalls, append([]byte(nil), t.Fed...)
 }
 func (t *Terminal) CopySelection() bool {
 	t.mu.Lock()

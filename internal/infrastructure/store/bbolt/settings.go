@@ -53,15 +53,16 @@ type settingsTerminalDTO struct {
 }
 
 type settingsConnectionDTO struct {
-	KeepaliveSecs     int  `json:"keepaliveSecs"`
-	Reconnect         bool `json:"reconnect"`
-	ConnectSecs       int  `json:"connectSecs"`
-	ReconnectMax      int  `json:"reconnectMax"`
-	ReconnectBaseSecs int  `json:"reconnectBaseSecs"`
-	KeepaliveFails    int  `json:"keepaliveFails"`
-	AgentForwarding   bool `json:"agentForwarding"`
-	HistoryEnabled    bool `json:"historyEnabled"`
-	ConfirmCloseAll   bool `json:"confirmCloseAll"`
+	KeepaliveSecs     int    `json:"keepaliveSecs"`
+	Reconnect         bool   `json:"reconnect"`
+	ConnectSecs       int    `json:"connectSecs"`
+	ReconnectMax      int    `json:"reconnectMax"`
+	ReconnectBaseSecs int    `json:"reconnectBaseSecs"`
+	ReconnectContent  string `json:"reconnectContent"`
+	KeepaliveFails    int    `json:"keepaliveFails"`
+	AgentForwarding   bool   `json:"agentForwarding"`
+	HistoryEnabled    bool   `json:"historyEnabled"`
+	ConfirmCloseAll   bool   `json:"confirmCloseAll"`
 }
 
 type settingsSecurityDTO struct {
@@ -90,7 +91,7 @@ func defaultSettingsGroups() map[string]any {
 		},
 		settingsConnection: settingsConnectionDTO{
 			KeepaliveSecs: s.KeepaliveSecs, Reconnect: s.Reconnect, ConnectSecs: s.ConnectSecs,
-			ReconnectMax: s.ReconnectMax, ReconnectBaseSecs: s.ReconnectBaseSecs,
+			ReconnectMax: s.ReconnectMax, ReconnectBaseSecs: s.ReconnectBaseSecs, ReconnectContent: s.ReconnectContent,
 			KeepaliveFails: s.KeepaliveFails, AgentForwarding: s.AgentForwarding,
 			HistoryEnabled: s.HistoryEnabled, ConfirmCloseAll: s.ConfirmCloseAll,
 		},
@@ -129,7 +130,7 @@ func encodeSettingsGroups(v model.Settings) (map[string][]byte, error) {
 	}
 	dto[settingsConnection] = settingsConnectionDTO{
 		KeepaliveSecs: v.KeepaliveSecs, Reconnect: v.Reconnect, ConnectSecs: v.ConnectSecs,
-		ReconnectMax: v.ReconnectMax, ReconnectBaseSecs: v.ReconnectBaseSecs,
+		ReconnectMax: v.ReconnectMax, ReconnectBaseSecs: v.ReconnectBaseSecs, ReconnectContent: v.ReconnectContent,
 		KeepaliveFails: v.KeepaliveFails, AgentForwarding: v.AgentForwarding,
 		HistoryEnabled: v.HistoryEnabled, ConfirmCloseAll: v.ConfirmCloseAll,
 	}
@@ -229,7 +230,7 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	}
 	connection := settingsConnectionDTO{
 		KeepaliveSecs: s.KeepaliveSecs, Reconnect: s.Reconnect, ConnectSecs: s.ConnectSecs,
-		ReconnectMax: s.ReconnectMax, ReconnectBaseSecs: s.ReconnectBaseSecs,
+		ReconnectMax: s.ReconnectMax, ReconnectBaseSecs: s.ReconnectBaseSecs, ReconnectContent: s.ReconnectContent,
 		KeepaliveFails: s.KeepaliveFails, AgentForwarding: s.AgentForwarding,
 		HistoryEnabled: s.HistoryEnabled, ConfirmCloseAll: s.ConfirmCloseAll,
 	}
@@ -299,7 +300,8 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 		TerminalTheme:         terminal.Theme,
 		KeepaliveSecs:         connection.KeepaliveSecs, Reconnect: connection.Reconnect,
 		ConnectSecs: connection.ConnectSecs, ReconnectMax: connection.ReconnectMax,
-		ReconnectBaseSecs: connection.ReconnectBaseSecs, KeepaliveFails: connection.KeepaliveFails,
+		ReconnectBaseSecs: connection.ReconnectBaseSecs, ReconnectContent: connection.ReconnectContent,
+		KeepaliveFails:  connection.KeepaliveFails,
 		AgentForwarding: connection.AgentForwarding, HistoryEnabled: connection.HistoryEnabled,
 		ConfirmCloseAll: connection.ConfirmCloseAll,
 		OSC52Write:      securitySettings.OSC52Write, OSC52Read: securitySettings.OSC52Read,
