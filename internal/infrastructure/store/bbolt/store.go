@@ -22,7 +22,7 @@ import (
 )
 
 // SchemaVersion is the on-disk bbolt schema version.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // MaxHistoryEntries is the hard upper bound for persisted command history.
 const MaxHistoryEntries = 10000
@@ -50,6 +50,7 @@ const (
 	bucketIdentityPaths = "identity_paths"
 	bucketSessions      = "sessions"
 	bucketMacros        = "macros"
+	bucketMacroGroups   = "macro_groups"
 	bucketHistory       = "history"
 	bucketCredentials   = "credentials"
 	bucketSettings      = "settings"
@@ -66,6 +67,7 @@ var buckets = []string{
 	bucketIdentityPaths,
 	bucketSessions,
 	bucketMacros,
+	bucketMacroGroups,
 	bucketHistory,
 	bucketCredentials,
 	bucketSettings,
@@ -75,11 +77,12 @@ var buckets = []string{
 }
 
 const (
-	metaSchemaVersion = "schema_version"
-	metaActiveTab     = "active_tab"
-	metaHistorySeq    = "history_seq"
-	metaHistoryCount  = "history_count"
-	metaDefaultSeeded = "default_group_seeded"
+	metaSchemaVersion      = "schema_version"
+	metaActiveTab          = "active_tab"
+	metaHistorySeq         = "history_seq"
+	metaHistoryCount       = "history_count"
+	metaDefaultSeeded      = "default_group_seeded"
+	metaMacroDefaultSeeded = "macro_default_group_seeded"
 )
 
 // Store owns one bbolt database handle.
@@ -166,6 +169,9 @@ func (s *Store) initialize() error {
 		if err := ensureDefaultGroupTx(tx); err != nil {
 			return err
 		}
+		if err := ensureDefaultMacroGroupTx(tx); err != nil {
+			return err
+		}
 		if err := migrateLegacyAISettingsTx(tx); err != nil {
 			return err
 		}
@@ -203,6 +209,10 @@ func migrateTx(tx *bolt.Tx, from int) error {
 			// it before this migration records version 3. Existing hosts,
 			// groups, credentials, settings, history, tunnels and window state
 			// are preserved untouched.
+		case 3:
+			// Version 3 had no macro group bucket; bucket creation above
+			// creates it, and ensureDefaultMacroGroupTx assigns legacy macros
+			// without a group to the default macro group.
 		default:
 			return fmt.Errorf("%w: 缺少迁移路径 %d -> %d", ErrCorrupt, version, SchemaVersion)
 		}

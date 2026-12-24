@@ -101,3 +101,70 @@ func TestDangerousMacroShortcutWaitsForConfirmation(t *testing.T) {
 		t.Fatalf("dangerous macro confirmation = open:%v command:%q", a.macroConfirm.Peek(), a.macroConfirmCmd)
 	}
 }
+
+func TestMacroClickRefocusesActiveTerminal(t *testing.T) {
+	a := uiAppFixture(t)
+	term, conn := terminalInputFixture(t)
+	defer term.Close()
+	a.setTerminal("h1", term)
+	a.setPaneStatus("h1", "h1", "connected", "")
+	if _, err := a.services.Macros.Upsert("", model.Macro{
+		Name: "focus-macro", Command: "echo focus-macro", Scope: "session",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshMacroBindings()
+	a.nav.Set(2)
+	term.Focus()
+
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
+	tt.Frame()
+	if !tt.Focused("Terminal") {
+		t.Fatal("terminal did not start focused")
+	}
+	if err := tt.Click("focus-macro"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.Focused("Terminal") {
+		t.Fatal("clicking a macro did not return focus to the terminal")
+	}
+	waitInput(t, conn, "echo focus-macro\n")
+}
+
+func TestDangerousMacroConfirmationRefocusesActiveTerminal(t *testing.T) {
+	a := uiAppFixture(t)
+	term, conn := terminalInputFixture(t)
+	defer term.Close()
+	a.setTerminal("h1", term)
+	a.setPaneStatus("h1", "h1", "connected", "")
+	if _, err := a.services.Macros.Upsert("", model.Macro{
+		Name: "danger-focus", Command: "rm -rf /", Scope: "session",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshMacroBindings()
+	a.nav.Set(2)
+	term.Focus()
+
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
+	tt.Frame()
+	if err := tt.Click("danger-focus"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.macroConfirm.Peek() {
+		t.Fatal("dangerous macro did not open confirmation")
+	}
+	if err := tt.Click(uiT042); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.macroConfirm.Peek() {
+		t.Fatal("dangerous macro confirmation did not close")
+	}
+	if !tt.Focused("Terminal") {
+		t.Fatal("confirming a dangerous macro did not return focus to the terminal")
+	}
+	waitInput(t, conn, "rm -rf /\n")
+}

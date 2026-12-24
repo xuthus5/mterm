@@ -247,6 +247,15 @@ func (a *app) touchFilePanel() {
 	a.filePanelRev.Set(a.filePanelRev.Peek() + 1)
 }
 
+func (a *app) touchFileTransferProgress() {
+	a.fileTransferRev.Set(a.fileTransferRev.Peek() + 1)
+}
+
+func (a *app) touchFileTransfers() {
+	a.touchFileTransferProgress()
+	a.fileTransferListRev.Set(a.fileTransferListRev.Peek() + 1)
+}
+
 func (a *app) touchFilePanelLayout() {
 	a.filePanelOpenRev.Set(a.filePanelOpenRev.Peek() + 1)
 }
@@ -1675,6 +1684,7 @@ func (a *app) enqueueFileTransfer(tr *fileTransfer) {
 		tr.err = uiT179
 		tr.endedAt = time.Now()
 		a.disposeTransferRemote(tr)
+		a.touchFileTransfers()
 		return
 	}
 	wrapper := &transferProgressWrap{a: a, tr: tr}
@@ -1688,11 +1698,12 @@ func (a *app) enqueueFileTransfer(tr *fileTransfer) {
 		tr.err = err.Error()
 		tr.endedAt = time.Now()
 		a.disposeTransferRemote(tr)
+		a.touchFileTransfers()
 		return
 	}
 	tr.task = task
 	tr.state = transfer.StatePending
-	a.touchFilePanel()
+	a.touchFileTransfers()
 	a.scheduleFileTransfers()
 }
 
@@ -1723,7 +1734,7 @@ func (w *transferProgressWrap) report(progress transfer.Progress) {
 			remainingTotal -= w.tr.startedBytes
 		}
 		w.tr.speed, w.tr.eta = transferMetrics(transferred, remainingTotal, w.tr.startedAt, now)
-		w.a.touchFilePanel()
+		w.a.touchFileTransferProgress()
 	})
 }
 
@@ -1750,7 +1761,7 @@ func (a *app) startFileTransfer(tr *fileTransfer) {
 		tr.err = uiT179
 		tr.endedAt = time.Now()
 		a.disposeTransferRemote(tr)
-		a.touchFilePanel()
+		a.touchFileTransfers()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1780,7 +1791,7 @@ func (a *app) startFileTransfer(tr *fileTransfer) {
 		tr.retry = true
 		tr.endedAt = time.Now()
 		a.releaseTransferRemote(tr)
-		a.touchFilePanel()
+		a.touchFileTransfers()
 		return
 	}
 	go func() {
@@ -1832,7 +1843,7 @@ func (a *app) finishFileTransfer(tr *fileTransfer, snap transfer.Snapshot, err e
 	if panelAttached {
 		a.refreshFilePanel(tr.panel)
 	}
-	a.touchFilePanel()
+	a.touchFileTransfers()
 	a.scheduleFileTransfers()
 }
 
@@ -1858,7 +1869,7 @@ func (a *app) retryFileTransfer(tr *fileTransfer) {
 	if tr.spec != nil {
 		tr.total = tr.spec.size
 	}
-	a.touchFilePanel()
+	a.touchFileTransfers()
 	a.scheduleFileTransfers()
 }
 
@@ -1878,7 +1889,7 @@ func (a *app) cancelFileTransfer(tr *fileTransfer) {
 	} else if tr.state == transfer.StateRunning {
 		tr.task.Cancel()
 	}
-	a.touchFilePanel()
+	a.touchFileTransfers()
 	if !tr.endedAt.IsZero() {
 		a.scheduleFileTransfers()
 	}
@@ -1895,7 +1906,7 @@ func (a *app) removeFileTransfer(tr *fileTransfer) {
 		}
 	}
 	a.disposeTransferRemote(tr)
-	a.touchFilePanel()
+	a.touchFileTransfers()
 }
 
 func (a *app) clearFinishedFileTransfers(panel *filePanel) {
@@ -1911,7 +1922,7 @@ func (a *app) clearFinishedFileTransfers(panel *filePanel) {
 		a.fileTransfers[i] = nil
 	}
 	a.fileTransfers = kept
-	a.touchFilePanel()
+	a.touchFileTransfers()
 }
 
 func (a *app) panelActiveTransfer(panel *filePanel) *fileTransfer {
@@ -2021,46 +2032,49 @@ func formatTransferMetrics(tr *fileTransfer) string {
 }
 
 func (a *app) fileTransferPanel(panel *filePanel) {
-	active, recent := a.transferCount(panel)
-	ui.Row().Style(s.Height(32), s.Width(s.Fill), s.Padding(0, 10), s.Gap(8), s.Direction(s.Horizontal), s.Align(s.Center),
-		s.NoShrink(true), s.Background(s.Palette.Background), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-		ui.Text(fmt.Sprintf("%s %d · %s %d", uiT533, active, uiT534, recent)).Style(listGrowCellStyle(1, 0,
-			s.FontSize(filePanelSecondarySize), s.TextColor(s.Palette.TextMuted)))
-		a.panelTextButton(uiT535, func() { a.clearFinishedFileTransfers(panel) })
-	})
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Gap(8)).Children(func() {
-			activeRows := make([]*fileTransfer, 0, active)
-			recentRows := make([]*fileTransfer, 0, recent)
-			for _, item := range a.fileTransfers {
-				if item.panel != panel {
-					continue
+	ui.Dynamic(func() {
+		a.fileTransferListRev.Get()
+		active, recent := a.transferCount(panel)
+		ui.Row().Style(s.Height(32), s.Width(s.Fill), s.Padding(0, 10), s.Gap(8), s.Direction(s.Horizontal), s.Align(s.Center),
+			s.NoShrink(true), s.Background(s.Palette.Background), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+			ui.Text(fmt.Sprintf("%s %d · %s %d", uiT533, active, uiT534, recent)).Style(listGrowCellStyle(1, 0,
+				s.FontSize(filePanelSecondarySize), s.TextColor(s.Palette.TextMuted)))
+			a.panelTextButton(uiT535, func() { a.clearFinishedFileTransfers(panel) })
+		})
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Gap(8)).Children(func() {
+				activeRows := make([]*fileTransfer, 0, active)
+				recentRows := make([]*fileTransfer, 0, recent)
+				for _, item := range a.fileTransfers {
+					if item.panel != panel {
+						continue
+					}
+					if item.endedAt.IsZero() {
+						activeRows = append(activeRows, item)
+					} else {
+						recentRows = append(recentRows, item)
+					}
 				}
-				if item.endedAt.IsZero() {
-					activeRows = append(activeRows, item)
-				} else {
-					recentRows = append(recentRows, item)
+				if len(activeRows) == 0 && len(recentRows) == 0 {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(iconHistory).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.TextMuted))
+						ui.Text(uiT536).Style(s.Of(s.FontSize(filePanelSecondarySize), s.TextColor(s.Palette.TextMuted)))
+					})
+					return
 				}
-			}
-			if len(activeRows) == 0 && len(recentRows) == 0 {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Icon(iconHistory).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.TextMuted))
-					ui.Text(uiT536).Style(s.Of(s.FontSize(filePanelSecondarySize), s.TextColor(s.Palette.TextMuted)))
-				})
-				return
-			}
-			if len(activeRows) > 0 {
-				ui.Text(uiT533).Style(s.Of(s.FontSize(filePanelSecondarySize), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2)))
-				for _, item := range activeRows {
-					a.fileTransferRow(item)
+				if len(activeRows) > 0 {
+					ui.Text(uiT533).Style(s.Of(s.FontSize(filePanelSecondarySize), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2)))
+					for _, item := range activeRows {
+						a.fileTransferRow(item)
+					}
 				}
-			}
-			if len(recentRows) > 0 {
-				ui.Text(uiT534).Style(s.Of(s.FontSize(filePanelSecondarySize), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2)))
-				for i := len(recentRows) - 1; i >= 0; i-- {
-					a.fileTransferRow(recentRows[i])
+				if len(recentRows) > 0 {
+					ui.Text(uiT534).Style(s.Of(s.FontSize(filePanelSecondarySize), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2)))
+					for i := len(recentRows) - 1; i >= 0; i-- {
+						a.fileTransferRow(recentRows[i])
+					}
 				}
-			}
+			})
 		})
 	})
 }
@@ -2092,9 +2106,15 @@ func (a *app) fileTransferRow(tr *fileTransfer) {
 			}
 		})
 		if active {
-			ui.ProgressBar(transferProgressValue(tr)).Style(s.Width(s.Fill))
+			ui.ProgressBar(func() float64 {
+				a.fileTransferRev.Get()
+				return transferProgressValue(tr)
+			}).Style(s.Width(s.Fill))
 		}
-		ui.Text(transferProgressLabel(tr)).Style(listCellStyle(s.Width(s.Fill), s.MinWidth(0),
+		ui.Text(func() string {
+			a.fileTransferRev.Get()
+			return transferProgressLabel(tr)
+		}).Style(listCellStyle(s.Width(s.Fill), s.MinWidth(0),
 			mono, s.FontSize(filePanelSecondarySize), s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
 		ui.Text(uiT584 + "：" + tr.remote).Style(listCellStyle(s.Width(s.Fill), s.MinWidth(0),
 			mono, s.FontSize(filePanelSecondarySize), s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
@@ -2168,7 +2188,7 @@ func (a *app) cancelPanelTransfers(panel *filePanel) {
 			tr.task.Cancel()
 		}
 	}
-	a.touchFilePanel()
+	a.touchFileTransfers()
 	a.scheduleFileTransfers()
 }
 
@@ -2225,7 +2245,6 @@ func (a *app) sftpPanel() {
 }
 
 func (a *app) filePanelHeader(panel *filePanel) {
-	active, _ := a.transferCount(panel)
 	showWide := func() bool { return a.effectiveFilePanelWidth() >= 360 }
 	ui.Row().Style(s.Height(36), s.Width(s.Fill), s.Padding(0, 10), s.Gap(6), s.Direction(s.Horizontal),
 		s.Align(s.Center), s.NoShrink(true), s.Background(s.Palette.Surface),
@@ -2255,9 +2274,17 @@ func (a *app) filePanelHeader(panel *filePanel) {
 		}).Children(func() { ui.Icon(iconLink).Style(iconStyle(13)) })
 		a.filePanelTabButton(panel, uiT531, "files", iconFiles, showWide)
 		a.filePanelTabButton(panel, uiT532, "transfers", iconHistory, showWide)
-		if active > 0 {
-			ui.Badge(fmt.Sprintf("%d", active)).Style(s.Of(s.FontSize(filePanelMicroSize), s.Padding(1, 4)))
-		}
+		ui.Show(func() bool {
+			a.fileTransferListRev.Get()
+			active, _ := a.transferCount(panel)
+			return active > 0
+		}, func() {
+			ui.Badge(func() string {
+				a.fileTransferListRev.Get()
+				active, _ := a.transferCount(panel)
+				return fmt.Sprintf("%d", active)
+			}).Style(s.Of(s.FontSize(filePanelMicroSize), s.Padding(1, 4)))
+		})
 		if panel.view == "files" {
 			a.smallIconButton(iconRefresh, uiT094, func() { a.refreshFilePanel(panel) })
 		}
@@ -2675,18 +2702,21 @@ func (a *app) fileEntryMenu(panel *filePanel, entry remoteEntry, m *ui.Menu) {
 }
 
 func (a *app) filePanelFooter(panel *filePanel) {
-	active := a.panelActiveTransfer(panel)
-	if active == nil {
-		return
-	}
-	ui.Row().Style(s.Height(30), s.Width(s.Fill), s.Padding(0, 10), s.Gap(6), s.Direction(s.Horizontal),
-		s.Align(s.Center), s.NoShrink(true), s.Background(s.Palette.Surface),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-		ui.Badge(uiT046).Style(s.Of(s.FontSize(filePanelMicroSize), s.Padding(1, 5)))
-		text := transferProgressLabel(active)
-		tone := s.Palette.TextMuted
-		ui.Text(text).Style(listGrowCellStyle(1, 0, s.FontSize(filePanelSecondarySize), s.TextColor(tone))).TooltipTruncated()
-		a.smallIconButton(iconX, uiT099, func() { a.cancelPanelTransfers(panel) })
+	ui.Show(func() bool {
+		a.fileTransferListRev.Get()
+		return a.panelActiveTransfer(panel) != nil
+	}, func() {
+		ui.Row().Style(s.Height(30), s.Width(s.Fill), s.Padding(0, 10), s.Gap(6), s.Direction(s.Horizontal),
+			s.Align(s.Center), s.NoShrink(true), s.Background(s.Palette.Surface),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+			ui.Badge(uiT046).Style(s.Of(s.FontSize(filePanelMicroSize), s.Padding(1, 5)))
+			tone := s.Palette.TextMuted
+			ui.Text(func() string {
+				a.fileTransferRev.Get()
+				return transferProgressLabel(a.panelActiveTransfer(panel))
+			}).Style(listGrowCellStyle(1, 0, s.FontSize(filePanelSecondarySize), s.TextColor(tone))).TooltipTruncated()
+			a.smallIconButton(iconX, uiT099, func() { a.cancelPanelTransfers(panel) })
+		})
 	})
 }
 

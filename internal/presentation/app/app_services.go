@@ -77,6 +77,9 @@ func (a *app) connectionHooks() application.ConnectionHooks {
 					a.terminalTitleChanged(key, host.Label())
 				}
 				a.rev.Set(a.rev.Peek() + 1)
+				if _, active, ok := a.currentPane(); ok && active == key {
+					a.focusTerminalAfterAction(key)
+				}
 			})
 		},
 		OnTerminalGone: func(key string, host model.Host, term application.Terminal) {

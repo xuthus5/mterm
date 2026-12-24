@@ -15,6 +15,15 @@ func TestMacroValidationConflictsAndDanger(t *testing.T) {
 	if !a.Dangerous {
 		t.Fatal("dangerous command not marked")
 	}
+	for _, command := range []string{
+		"echo ready\nrm -rf /",
+		"echo ready\r\nrm -rf /",
+		"echo ready\nchmod -R 777 /",
+	} {
+		if !Dangerous(command) {
+			t.Fatalf("multiline dangerous command not marked: %q", command)
+		}
+	}
 	if _, err := m.Put("", model.Macro{Name: "logs", Command: "ls"}); err == nil {
 		t.Fatal("duplicate name accepted")
 	}

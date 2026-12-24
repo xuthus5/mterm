@@ -63,7 +63,7 @@ func (h Host) Label() string {
 	return "未命名主机"
 }
 
-// Group is a folder in the session tree.
+// Group is a folder in the session tree or macro sidebar.
 type Group struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -318,6 +318,7 @@ type SessionRecord struct {
 // Macro is a saved command shortcut.
 type Macro struct {
 	ID        string `json:"id"`
+	GroupID   string `json:"groupId,omitempty"`
 	Name      string `json:"name"`
 	Command   string `json:"command"`
 	Shortcut  string `json:"shortcut,omitempty"`

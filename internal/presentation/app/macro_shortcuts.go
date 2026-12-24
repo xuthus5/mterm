@@ -28,6 +28,7 @@ func (a *app) refreshMacroBindings() {
 		items = []model.Macro{}
 	}
 	a.macroList.Set(append([]model.Macro(nil), items...))
+	a.refreshMacroGroups()
 	next := make(map[ui.KeyShortcut]model.Macro, len(items))
 	for _, item := range items {
 		if strings.TrimSpace(item.Command) == "" {

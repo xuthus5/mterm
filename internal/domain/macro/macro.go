@@ -12,10 +12,10 @@ import (
 
 var shortcutPattern = regexp.MustCompile(`^(Ctrl|Alt|Shift|Super)(\+(Ctrl|Alt|Shift|Super))*\+[A-Za-z0-9=+\[\];',./\\-]+$`)
 var dangerous = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(^|[;&|]\s*)rm\s+(-[^\s]*[rf][^\s]*\s+)+(\/|~|\$HOME)(\s|$)`),
+	regexp.MustCompile(`(?i)(^|[;&|\r\n]\s*)rm\s+(-[^\s]*[rf][^\s]*\s+)+(\/|~|\$HOME)(\s|$)`),
 	regexp.MustCompile(`(?i)\b(mkfs|fdisk|parted|shutdown|reboot|poweroff|halt)\b`),
 	regexp.MustCompile(`(?i)\bdd\s+[^\n]*\bof=/dev/`),
-	regexp.MustCompile(`(?i)\bchmod\s+-R\s+777\s+/\s*$`),
+	regexp.MustCompile(`(?i)\bchmod\s+-R\s+777\s+/(?:\s|$|[;&|])`),
 	regexp.MustCompile(`:\(\)\s*\{\s*:\|:&\s*\};:`),
 	regexp.MustCompile(`(?i)\b(userdel|groupdel|iptables\s+-F)\b`),
 }

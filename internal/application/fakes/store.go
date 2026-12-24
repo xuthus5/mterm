@@ -30,6 +30,8 @@ type Store struct {
 	hostOrder       []string
 	groups          map[string]model.Group
 	groupOrder      []string
+	macroGroups     map[string]model.Group
+	macroGroupOrder []string
 	identities      map[string]model.Identity
 	identityIDs     []string
 	identityByPath  map[string]string
@@ -69,17 +71,24 @@ func NewStore() *Store {
 		Name:      model.DefaultGroupName,
 		IsDefault: true,
 	}
+	defaultMacroGroup := model.Group{
+		ID:        model.DefaultGroupID,
+		Name:      model.DefaultGroupName,
+		IsDefault: true,
+	}
 	return &Store{
-		hosts:          map[string]model.Host{},
-		groups:         map[string]model.Group{defaultGroup.ID: defaultGroup},
-		groupOrder:     []string{defaultGroup.ID},
-		identities:     map[string]model.Identity{},
-		identityByPath: map[string]string{},
-		tunnels:        map[string]model.TunnelProfile{},
-		settings:       cloneSettings(model.DefaultSettings()),
-		creds:          map[string]string{},
-		window:         map[string]model.WindowState{},
-		audits:         map[string]model.AIAuditRecord{},
+		hosts:           map[string]model.Host{},
+		groups:          map[string]model.Group{defaultGroup.ID: defaultGroup},
+		groupOrder:      []string{defaultGroup.ID},
+		macroGroups:     map[string]model.Group{defaultMacroGroup.ID: defaultMacroGroup},
+		macroGroupOrder: []string{defaultMacroGroup.ID},
+		identities:      map[string]model.Identity{},
+		identityByPath:  map[string]string{},
+		tunnels:         map[string]model.TunnelProfile{},
+		settings:        cloneSettings(model.DefaultSettings()),
+		creds:           map[string]string{},
+		window:          map[string]model.WindowState{},
+		audits:          map[string]model.AIAuditRecord{},
 	}
 }
 
@@ -663,6 +672,109 @@ func (s *Store) SaveMacros(macros []model.Macro) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.macros = append([]model.Macro(nil), macros...)
+	return nil
+}
+
+func (s *Store) MacroGroups() ([]model.Group, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]model.Group, 0, len(s.macroGroupOrder))
+	for _, id := range s.macroGroupOrder {
+		out = append(out, s.macroGroups[id])
+	}
+	return out, nil
+}
+
+func (s *Store) PutMacroGroup(g model.Group) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g.ID == "" {
+		g.ID = model.NewID("mg")
+	}
+	if g.IsDefault {
+		for id, existing := range s.macroGroups {
+			if id == g.ID || !existing.IsDefault {
+				continue
+			}
+			existing.IsDefault = false
+			s.macroGroups[id] = existing
+		}
+	}
+	if _, ok := s.macroGroups[g.ID]; !ok {
+		s.macroGroupOrder = append(s.macroGroupOrder, g.ID)
+	}
+	s.macroGroups[g.ID] = g
+	return nil
+}
+
+func (s *Store) SetDefaultMacroGroup(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.macroGroups[id]; !ok {
+		return fmt.Errorf("%w: 分组 %s", domain.ErrNotFound, id)
+	}
+	for groupID, group := range s.macroGroups {
+		group.IsDefault = groupID == id
+		s.macroGroups[groupID] = group
+	}
+	return nil
+}
+
+func (s *Store) RemoveMacroGroupWithMove(id, targetID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	group, ok := s.macroGroups[id]
+	if !ok {
+		return fmt.Errorf("%w: 分组 %s", domain.ErrNotFound, id)
+	}
+	if group.IsDefault {
+		return domain.ErrDefaultGroup
+	}
+	if targetID == "" || id == targetID {
+		return errors.New("宏分组迁移目标无效")
+	}
+	if _, ok := s.macroGroups[targetID]; !ok {
+		return fmt.Errorf("%w: 目标分组 %s", domain.ErrNotFound, targetID)
+	}
+	for i := range s.macros {
+		if s.macros[i].GroupID == id {
+			s.macros[i].GroupID = targetID
+		}
+	}
+	delete(s.macroGroups, id)
+	for i, candidate := range s.macroGroupOrder {
+		if candidate == id {
+			s.macroGroupOrder = append(s.macroGroupOrder[:i], s.macroGroupOrder[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (s *Store) RemoveMacroGroupWithDelete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	group, ok := s.macroGroups[id]
+	if !ok {
+		return fmt.Errorf("%w: 分组 %s", domain.ErrNotFound, id)
+	}
+	if group.IsDefault {
+		return domain.ErrDefaultGroup
+	}
+	kept := s.macros[:0]
+	for _, macro := range s.macros {
+		if macro.GroupID != id {
+			kept = append(kept, macro)
+		}
+	}
+	s.macros = kept
+	delete(s.macroGroups, id)
+	for i, candidate := range s.macroGroupOrder {
+		if candidate == id {
+			s.macroGroupOrder = append(s.macroGroupOrder[:i], s.macroGroupOrder[i+1:]...)
+			break
+		}
+	}
 	return nil
 }
 

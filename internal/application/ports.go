@@ -72,10 +72,15 @@ type SessionRunMarker interface {
 	MarkClean() error
 }
 
-// MacroRepository persists ordered macros.
+// MacroRepository persists ordered macros and their groups.
 type MacroRepository interface {
 	Macros() ([]model.Macro, error)
 	SaveMacros(macros []model.Macro) error
+	MacroGroups() ([]model.Group, error)
+	PutMacroGroup(g model.Group) error
+	SetDefaultMacroGroup(id string) error
+	RemoveMacroGroupWithMove(id, targetID string) error
+	RemoveMacroGroupWithDelete(id string) error
 }
 
 // HistoryRepository persists bounded, ordered command history.

@@ -9,12 +9,19 @@ import (
 
 	"mterm/internal/domain/macro"
 	"mterm/internal/domain/model"
+	"mterm/internal/presentation/components"
 	"mterm/internal/presentation/components/keymap"
 )
 
 func (a *app) openMacroForm(id string) {
 	a.macroEditID = id
 	a.macroErr.Set("")
+	a.refreshMacroGroups()
+	defaultGroupName := model.DefaultGroupName
+	if group, ok := a.macroDefaultGroup(); ok {
+		defaultGroupName = group.Name
+	}
+	a.macroGroup.Set(defaultGroupName)
 	if id == "" {
 		a.macroName.Set("")
 		a.macroCommand.Set("")
@@ -27,6 +34,9 @@ func (a *app) openMacroForm(id string) {
 				a.macroCommand.Set(m.Command)
 				shortcut, _ := keymap.ParseMacro(m.Shortcut)
 				a.macroShortcut.Set(shortcut)
+				if name := a.macroGroupName(m.GroupID); name != "" {
+					a.macroGroup.Set(name)
+				}
 				break
 			}
 		}
@@ -38,13 +48,33 @@ func (a *app) saveMacroForm() {
 	if a.services == nil {
 		return
 	}
+	a.macroErr.Set("")
+	a.refreshMacroGroups()
+	selectedGroup := strings.TrimSpace(a.macroGroup.Peek())
+	groupID := ""
+	if selectedGroup == "" {
+		if group, ok := a.macroDefaultGroup(); ok {
+			groupID = group.ID
+		} else {
+			a.macroErr.Set(uiT1244)
+			return
+		}
+	} else {
+		group, ok := a.macroGroupByName(selectedGroup)
+		if !ok {
+			a.macroErr.Set(uiT1247)
+			return
+		}
+		groupID = group.ID
+	}
 	shortcut := a.macroShortcut.Peek().Accelerator()
 	_, err := a.services.Macros.Upsert(a.macroEditID, model.Macro{Name: strings.TrimSpace(a.macroName.Peek()),
-		Command: strings.TrimSpace(a.macroCommand.Peek()), Shortcut: shortcut, Scope: "session"})
+		GroupID: groupID, Command: strings.TrimSpace(a.macroCommand.Peek()), Shortcut: shortcut, Scope: "session"})
 	if err != nil {
 		a.macroErr.Set(err.Error())
 		return
 	}
+	a.macroExpanded.Add("mf:" + groupID)
 	a.refreshMacroBindings()
 	a.macroOpen.Set(false)
 }
@@ -88,14 +118,27 @@ func (a *app) macroDialog() {
 			title = uiT322
 		}
 		ui.Text(title).Style(s.Of(s.FontSize(16), s.FontWeight(s.Semibold)))
-		field := func(label string, input *ui.TextInputElement) {
+		field := func(label string, makeInput func() *ui.TextInputElement) {
 			ui.Column().Style(s.Gap(4)).Children(func() {
 				ui.Text(label).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
-				input.Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
+				makeInput().Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
 			})
 		}
-		field(uiT103, ui.TextInput(a.macroName).Placeholder(uiT103))
-		field(uiT111, ui.TextInput(a.macroCommand).Placeholder(uiT111))
+		areaField := func(label, placeholder string, value *ui.Signal[string], height *ui.Signal[float32]) {
+			ui.Column().Style(s.Gap(4)).Children(func() {
+				ui.Text(label).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
+				components.ResizableTextArea(value, height, label, placeholder, uiT1236)
+			})
+		}
+		field(uiT103, func() *ui.TextInputElement {
+			return ui.TextInput(a.macroName).Placeholder(uiT103)
+		})
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(uiT079).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
+			ui.Select(a.macroGroup, func() []string { return a.macroGroupOptions() }).Label(uiT079).
+				Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
+		})
+		areaField(uiT111, uiT111, a.macroCommand, a.macroCommandHeight)
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Text(uiT184).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
 			ui.ShortcutRecorder(a.macroShortcut).Label(uiT186).Placeholder("Ctrl+Shift+1").
@@ -110,9 +153,11 @@ func (a *app) macroDialog() {
 				ui.Text(fmt.Sprintf(uiT790, label)).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning)))
 			}
 		})
-		if macro.Dangerous(a.macroCommand.Peek()) {
-			ui.Text(uiT334).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning)))
-		}
+		ui.Dynamic(func() {
+			if macro.Dangerous(a.macroCommand.Get()) {
+				ui.Text(uiT334).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning)))
+			}
+		})
 		if msg := a.macroErr.Get(); msg != "" {
 			ui.Text(msg).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Danger)))
 		}
@@ -134,11 +179,13 @@ func (a *app) confirmMacroRun(command string) {
 
 func (a *app) sendMacro(command string) {
 	_, key, ok := a.currentPane()
-	if !ok || a.terminal(key) == nil {
+	term := a.terminal(key)
+	if !ok || term == nil {
 		ui.Current().Toast(uiT338)
 		return
 	}
-	a.terminal(key).Send([]byte(command + "\n"))
+	term.Send([]byte(command + "\n"))
+	a.focusTerminalAfterAction(key)
 	if a.services != nil {
 		if _, _, err := a.services.History.Record(model.HistoryEntry{HostID: tabOf(key), Command: command, Source: "macro"}); err != nil {
 			ui.Current().Toast(err.Error())

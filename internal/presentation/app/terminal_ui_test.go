@@ -10,6 +10,9 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"mterm/internal/application/fakes"
+	"mterm/internal/domain/model"
 )
 
 type inputRecorder struct {
@@ -178,6 +181,29 @@ func TestConnectedTerminalReceivesDeferredFocus(t *testing.T) {
 	tt.Advance(650 * time.Millisecond)
 	if imageDiff(visible, tt.Image()) == 0 {
 		t.Fatal("focused terminal cursor did not blink")
+	}
+}
+
+func TestConnectionHookFocusesActiveTerminalWhenViewMounts(t *testing.T) {
+	term, _ := terminalInputFixture(t)
+	defer term.Close()
+	a := uiAppFixture(t)
+	a.setTerminal("h1", term)
+	a.setPaneStatus("h1", "h1", "connected", "")
+
+	background := fakes.NewTerminal()
+	a.setTerminal("h2", background)
+	hooks := a.connectionHooks()
+	hooks.OnTerminal("h2", model.Host{ID: "h2"}, background)
+	if background.Focused {
+		t.Fatal("background connection stole focus from the active terminal")
+	}
+	hooks.OnTerminal("h1", model.Host{ID: "h1"}, term)
+
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
+	tt.Frame()
+	if !tt.Focused("Terminal") {
+		t.Fatal("active terminal did not take focus after connection completed")
 	}
 }
 

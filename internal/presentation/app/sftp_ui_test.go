@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"os"
@@ -168,6 +169,96 @@ func TestFilePanelRendersDockedControlsAndRows(t *testing.T) {
 		t.Fatalf("selected entry = %q, want notes.txt", got)
 	}
 }
+
+func TestFilePanelRemainsInteractiveDuringTransferProgress(t *testing.T) {
+	previous := runTransferOnMain
+	runTransferOnMain = func(fn func()) { fn() }
+	t.Cleanup(func() { runTransferOnMain = previous })
+
+	a := uiAppFixture(t)
+	p := a.ensureFilePanel("h1")
+	p.open = true
+	p.entries = []remoteEntry{{Name: "notes.txt", Mode: 0o644, Size: 1024}}
+	task := &progressTransferTask{}
+	active := &fileTransfer{
+		id: "active-upload", panel: p, panelKey: "h1", name: "upload.bin",
+		direction: transfer.Upload, state: transfer.StateRunning, total: 100, bytes: 10, task: task,
+	}
+	a.fileTransfers = append(a.fileTransfers, active)
+
+	tt := ui.NewTester(func() { a.sftpPanel() }, 1280, 800)
+	tt.Frame()
+	defer tt.Close()
+	progress := func(bytes int64) {
+		(&transferProgressWrap{a: a, tr: active}).report(transfer.Progress{
+			Direction: transfer.Upload, Bytes: bytes, Total: 100,
+		})
+		tt.Frame()
+	}
+
+	row, ok := tt.AccessNamed("notes.txt")
+	if !ok {
+		t.Fatal("file row is missing")
+	}
+	rowPoint := row.Bounds.Center()
+	tt.PressButton(rowPoint, 0, 1)
+	panelRev := a.filePanelRev.Peek()
+	progress(40)
+	tt.ReleaseButton(rowPoint, 0)
+	if got := a.filePanelRev.Peek(); got != panelRev {
+		t.Fatal("upload progress rebuilt the whole file panel")
+	}
+	if !tt.HasText("40%") {
+		t.Fatal("active transfer progress did not update while the file panel stayed mounted")
+	}
+	if got := p.selected.Peek(); got != "notes.txt" {
+		t.Fatalf("selecting a file during upload left selection %q", got)
+	}
+
+	tab, ok := tt.AccessNamed(uiT532)
+	if !ok {
+		t.Fatal("transfer tab is missing")
+	}
+	tabPoint := tab.Bounds.Center()
+	tt.PressButton(tabPoint, 0, 1)
+	progress(60)
+	tt.ReleaseButton(tabPoint, 0)
+	tt.Frame()
+	if !tt.HasText("60%") {
+		t.Fatal("transfer progress was not visible after opening the transfer tab")
+	}
+	if p.view != "transfers" {
+		t.Fatalf("transfer tab did not open while upload progress was updating: view=%q", p.view)
+	}
+
+	cancel, ok := tt.AccessNamed(uiT588)
+	if !ok {
+		t.Fatal("active transfer cancel button is missing")
+	}
+	cancelPoint := cancel.Bounds.Center()
+	tt.PressButton(cancelPoint, 0, 1)
+	progress(80)
+	tt.ReleaseButton(cancelPoint, 0)
+	if !tt.HasText("80%") {
+		t.Fatal("transfer progress did not update in the transfer list")
+	}
+	if !task.canceled {
+		t.Fatal("cancel transfer button did not respond during upload progress")
+	}
+}
+
+type progressTransferTask struct {
+	canceled bool
+}
+
+func (t *progressTransferTask) Start(context.Context) error { return nil }
+func (t *progressTransferTask) Retry(context.Context) error { return nil }
+func (t *progressTransferTask) Cancel()                     { t.canceled = true }
+func (t *progressTransferTask) Wait(context.Context) (transfer.Snapshot, error) {
+	return transfer.Snapshot{}, nil
+}
+func (t *progressTransferTask) Snapshot() transfer.Snapshot { return transfer.Snapshot{} }
+func (t *progressTransferTask) Error() error                { return nil }
 
 func TestFilePanelBreadcrumbUsesCompactEllipsisAndCurrentStyle(t *testing.T) {
 	a := uiAppFixture(t)

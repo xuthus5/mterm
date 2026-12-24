@@ -54,8 +54,8 @@ func TestOpenCreatesPrivateDatabaseAndBuckets(t *testing.T) {
 			}
 		}
 		raw := tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))
-		if string(raw) != "3" {
-			t.Fatalf("schema_version = %q, want 3", string(raw))
+		if string(raw) != "4" {
+			t.Fatalf("schema_version = %q, want 4", string(raw))
 		}
 		top := 0
 		if err := tx.ForEach(func(_ []byte, _ *bolt.Bucket) error {
@@ -620,7 +620,10 @@ func TestSessionsAndMacrosPreserveOrder(t *testing.T) {
 	if active, err := s.ActiveTab(); err != nil || active != 2 {
 		t.Fatalf("active tab = %d, %v; want 2", active, err)
 	}
-	macros := []model.Macro{{ID: "m2", Name: "two", Command: "pwd"}, {ID: "m1", Name: "one", Command: "ls"}}
+	macros := []model.Macro{
+		{ID: "m2", GroupID: model.DefaultGroupID, Name: "two", Command: "pwd"},
+		{ID: "m1", GroupID: model.DefaultGroupID, Name: "one", Command: "ls"},
+	}
 	if err := s.SaveMacros(macros); err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +654,7 @@ func TestSessionsAndMacrosPreserveOrder(t *testing.T) {
 func TestFailedSessionAndMacroSavesKeepPreviousData(t *testing.T) {
 	s, path := openTestStore(t)
 	records := []model.SessionRecord{{ID: "s1", HostID: "h1", Title: "one"}}
-	macros := []model.Macro{{ID: "m1", Name: "one", Command: "pwd"}}
+	macros := []model.Macro{{ID: "m1", GroupID: model.DefaultGroupID, Name: "one", Command: "pwd"}}
 	if err := s.SaveSessions(records, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -664,7 +667,7 @@ func TestFailedSessionAndMacroSavesKeepPreviousData(t *testing.T) {
 	if err := s.SaveSessions([]model.SessionRecord{{ID: "s2", HostID: "h2"}}, 0); !errors.Is(err, ErrClosed) {
 		t.Fatalf("SaveSessions after close = %v", err)
 	}
-	if err := s.SaveMacros([]model.Macro{{ID: "m2", Name: "two", Command: "ls"}}); !errors.Is(err, ErrClosed) {
+	if err := s.SaveMacros([]model.Macro{{ID: "m2", GroupID: model.DefaultGroupID, Name: "two", Command: "ls"}}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("SaveMacros after close = %v", err)
 	}
 	reopened, err := Open(path)
@@ -1042,8 +1045,8 @@ func TestSchemaVersionZeroMigrates(t *testing.T) {
 	}
 	defer s.Close()
 	if err := s.db.View(func(tx *bolt.Tx) error {
-		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "3" {
-			t.Fatalf("migrated schema = %q, want 3", got)
+		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "4" {
+			t.Fatalf("migrated schema = %q, want 4", got)
 		}
 		return nil
 	}); err != nil {
@@ -1051,7 +1054,7 @@ func TestSchemaVersionZeroMigrates(t *testing.T) {
 	}
 }
 
-func TestSchemaVersionOneMigratesToThree(t *testing.T) {
+func TestSchemaVersionOneMigratesToFour(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mterm.db")
 	db, err := bolt.Open(path, 0o600, nil)
 	if err != nil {
@@ -1077,8 +1080,8 @@ func TestSchemaVersionOneMigratesToThree(t *testing.T) {
 	}
 	defer s.Close()
 	if err := s.db.View(func(tx *bolt.Tx) error {
-		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "3" {
-			t.Fatalf("migrated schema = %q, want 3", got)
+		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "4" {
+			t.Fatalf("migrated schema = %q, want 4", got)
 		}
 		if tx.Bucket([]byte(bucketTunnels)) == nil {
 			t.Fatal("migration did not create tunnels bucket")

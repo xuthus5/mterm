@@ -112,7 +112,7 @@ func TestAISettingsRoundTripAndNormalize(t *testing.T) {
 	}
 }
 
-func TestAISchemaMigrationV2ToV3(t *testing.T) {
+func TestAISchemaMigrationV2ToV4(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mterm.db")
 	db, err := bolt.Open(path, 0o600, nil)
 	if err != nil {
@@ -178,8 +178,8 @@ func TestAISchemaMigrationV2ToV3(t *testing.T) {
 			t.Fatalf("round %d tunnels = %+v, %v", round, tunnels, err)
 		}
 		if err := s.db.View(func(tx *bolt.Tx) error {
-			if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "3" {
-				t.Fatalf("round %d schema = %q, want 3", round, got)
+			if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "4" {
+				t.Fatalf("round %d schema = %q, want 4", round, got)
 			}
 			if tx.Bucket([]byte(bucketAudit)) == nil {
 				t.Fatalf("round %d audit bucket missing", round)

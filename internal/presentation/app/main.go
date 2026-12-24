@@ -27,6 +27,7 @@ import (
 	"mterm/internal/domain/security"
 	"mterm/internal/domain/sshconfig"
 	"mterm/internal/platform/pane"
+	"mterm/internal/presentation/components"
 	"mterm/internal/presentation/theme"
 )
 
@@ -94,6 +95,8 @@ var legacyDefaultMacros = map[string]string{
 	"builtin-3": "df -h",
 	"builtin-4": "tail -f /var/log/app.log",
 }
+
+const defaultHostAuth model.AuthMode = model.AuthPassword
 
 // ---------------------------------------------------------------- app
 
@@ -227,11 +230,23 @@ type app struct {
 	macroEditID            string
 	macroName              *ui.Signal[string]
 	macroCommand           *ui.Signal[string]
+	macroCommandHeight     *ui.Signal[float32]
+	macroGroup             *ui.Signal[string]
 	macroShortcut          *ui.Signal[ui.KeyShortcut]
 	macroErr               *ui.Signal[string]
 	macroConfirm           *ui.Signal[bool]
 	macroConfirmCmd        string
 	macroList              *ui.Signal[[]model.Macro]
+	macroGroups            *ui.Signal[[]model.Group]
+	macroExpanded          *ui.Set[string]
+	macroGroupsReady       bool
+	macroGroupOpen         *ui.Signal[bool]
+	macroGroupFormEditID   string
+	macroGroupFormName     *ui.Signal[string]
+	macroGroupFormErr      *ui.Signal[string]
+	macroGroupDeleteOpen   *ui.Signal[bool]
+	macroGroupDeleteID     string
+	macroGroupDeleteMacros *ui.Signal[bool]
 	macroKeys              map[ui.KeyShortcut]model.Macro
 	historyOpen            *ui.Signal[bool]
 	historyQuery           *ui.Signal[string]
@@ -249,6 +264,8 @@ type app struct {
 	fileDialogErr          *ui.Signal[string]
 	filePanelRev           *ui.Signal[int]
 	filePanelOpenRev       *ui.Signal[int]
+	fileTransferRev        *ui.Signal[int]
+	fileTransferListRev    *ui.Signal[int]
 	fileTransfers          []*fileTransfer
 	fileTransferSeq        int
 	sftpLocalDir           string
@@ -290,27 +307,28 @@ type app struct {
 }
 
 type hostForm struct {
-	open         *ui.Signal[bool]
-	err          *ui.Signal[string]
-	id           string
-	name         *ui.Signal[string]
-	addr         *ui.Signal[string]
-	port         *ui.Signal[string]
-	user         *ui.Signal[string]
-	group        *ui.Signal[string]
-	auth         *ui.Signal[string]
-	keyPath      *ui.Signal[string]
-	certPath     *ui.Signal[string]
-	password     *ui.Signal[string]
-	passphrase   *ui.Signal[string]
-	startup      *ui.Signal[string]
-	keyWarn      *ui.Signal[string]
-	tags         *ui.Signal[string]
-	environment  *ui.Signal[string]
-	project      *ui.Signal[string]
-	notes        *ui.Signal[string]
-	proxyJump    *ui.Signal[string]
-	agentForward *ui.Signal[bool]
+	open          *ui.Signal[bool]
+	err           *ui.Signal[string]
+	id            string
+	name          *ui.Signal[string]
+	addr          *ui.Signal[string]
+	port          *ui.Signal[string]
+	user          *ui.Signal[string]
+	group         *ui.Signal[string]
+	auth          *ui.Signal[string]
+	keyPath       *ui.Signal[string]
+	certPath      *ui.Signal[string]
+	password      *ui.Signal[string]
+	passphrase    *ui.Signal[string]
+	startup       *ui.Signal[string]
+	startupHeight *ui.Signal[float32]
+	keyWarn       *ui.Signal[string]
+	tags          *ui.Signal[string]
+	environment   *ui.Signal[string]
+	project       *ui.Signal[string]
+	notes         *ui.Signal[string]
+	proxyJump     *ui.Signal[string]
+	agentForward  *ui.Signal[bool]
 }
 
 type hostKeyRequest struct {
@@ -426,10 +444,19 @@ func newApp() *app {
 		macroOpen:              ui.NewSignal(false),
 		macroName:              ui.NewSignal(""),
 		macroCommand:           ui.NewSignal(""),
+		macroCommandHeight:     components.NewResizableTextAreaHeight(),
+		macroGroup:             ui.NewSignal(""),
 		macroShortcut:          ui.NewSignal(ui.KeyShortcut{}),
 		macroErr:               ui.NewSignal(""),
 		macroConfirm:           ui.NewSignal(false),
 		macroList:              ui.NewSignalFunc([]model.Macro(nil), func(a, b []model.Macro) bool { return reflect.DeepEqual(a, b) }),
+		macroGroups:            ui.NewSignalFunc([]model.Group(nil), func(a, b []model.Group) bool { return reflect.DeepEqual(a, b) }),
+		macroExpanded:          ui.NewSet[string](),
+		macroGroupOpen:         ui.NewSignal(false),
+		macroGroupFormName:     ui.NewSignal(""),
+		macroGroupFormErr:      ui.NewSignal(""),
+		macroGroupDeleteOpen:   ui.NewSignal(false),
+		macroGroupDeleteMacros: ui.NewSignal(false),
 		macroKeys:              map[ui.KeyShortcut]model.Macro{},
 		historyOpen:            ui.NewSignal(false),
 		historyQuery:           ui.NewSignal(""),
@@ -442,6 +469,8 @@ func newApp() *app {
 		fileDialogErr:          ui.NewSignal(""),
 		filePanelRev:           ui.NewSignal(0),
 		filePanelOpenRev:       ui.NewSignal(0),
+		fileTransferRev:        ui.NewSignal(0),
+		fileTransferListRev:    ui.NewSignal(0),
 		tunnelProto:            ui.NewSignal("local"),
 		tunnelListen:           ui.NewSignal("127.0.0.1:8080"),
 		tunnelTarget:           ui.NewSignal("127.0.0.1:80"),
@@ -465,26 +494,27 @@ func newApp() *app {
 	a.aiForm = newAISettingsForm()
 	a.assistantForm = newAIAssistantForm()
 	a.form = &hostForm{
-		open:         ui.NewSignal(false),
-		err:          ui.NewSignal(""),
-		name:         ui.NewSignal(""),
-		addr:         ui.NewSignal(""),
-		port:         ui.NewSignal("22"),
-		user:         ui.NewSignal(""),
-		group:        ui.NewSignal(""),
-		auth:         ui.NewSignal("agent"),
-		keyPath:      ui.NewSignal("~/.ssh/id_ed25519"),
-		certPath:     ui.NewSignal(""),
-		password:     ui.NewSignal(""),
-		passphrase:   ui.NewSignal(""),
-		startup:      ui.NewSignal(""),
-		keyWarn:      ui.NewSignal(""),
-		tags:         ui.NewSignal(""),
-		environment:  ui.NewSignal(""),
-		project:      ui.NewSignal(""),
-		notes:        ui.NewSignal(""),
-		proxyJump:    ui.NewSignal(""),
-		agentForward: ui.NewSignal(false),
+		open:          ui.NewSignal(false),
+		err:           ui.NewSignal(""),
+		name:          ui.NewSignal(""),
+		addr:          ui.NewSignal(""),
+		port:          ui.NewSignal("22"),
+		user:          ui.NewSignal(""),
+		group:         ui.NewSignal(""),
+		auth:          ui.NewSignal(string(defaultHostAuth)),
+		keyPath:       ui.NewSignal("~/.ssh/id_ed25519"),
+		certPath:      ui.NewSignal(""),
+		password:      ui.NewSignal(""),
+		passphrase:    ui.NewSignal(""),
+		startup:       ui.NewSignal(""),
+		startupHeight: components.NewResizableTextAreaHeight(),
+		keyWarn:       ui.NewSignal(""),
+		tags:          ui.NewSignal(""),
+		environment:   ui.NewSignal(""),
+		project:       ui.NewSignal(""),
+		notes:         ui.NewSignal(""),
+		proxyJump:     ui.NewSignal(""),
+		agentForward:  ui.NewSignal(false),
 	}
 	return a
 }
@@ -1603,7 +1633,7 @@ func (a *app) resolvedTerminalThemes() theme.TerminalThemeResolution {
 
 func (a *app) applyTheme() {
 	resolved := a.appThemeResolution()
-	if ctx := currentThemeContext(); ctx != nil {
+	if ctx := activeUIContext(); ctx != nil {
 		ctx.SetTheme(resolved.Theme)
 		motion := a.reduceMotion.Peek()
 		if !motion {
@@ -1619,7 +1649,7 @@ func (a *app) applyTheme() {
 	a.applyResolvedTerminalThemes(a.resolvedTerminalThemes())
 }
 
-func currentThemeContext() (ctx *ui.Context) {
+func activeUIContext() (ctx *ui.Context) {
 	// Window lifecycle callbacks and standalone tests may update theme state
 	// outside a view; only an active window context receives SetTheme.
 	defer func() {
@@ -1628,6 +1658,26 @@ func currentThemeContext() (ctx *ui.Context) {
 		}
 	}()
 	return ui.Current()
+}
+
+func (a *app) focusTerminalAfterAction(key string) {
+	if a == nil {
+		return
+	}
+	if term := a.terminal(key); term != nil {
+		term.Focus()
+	}
+	if ctx := activeUIContext(); ctx != nil {
+		ctx.Post(func() {
+			_, current, ok := a.currentPane()
+			if !ok || current != key {
+				return
+			}
+			if term := a.terminal(key); term != nil {
+				term.Focus()
+			}
+		})
+	}
 }
 
 func (a *app) syncWindowBackgrounds(color string) {
@@ -2529,35 +2579,31 @@ func (a *app) macroPanel() {
 	}
 	ui.Dynamic(func() {
 		macros := a.macroList.Get()
-		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(2, 4)).Children(func() {
+		views := macroGroupViews(a.macroGroups.Get(), macros)
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(2)).Children(func() {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(2, 4)).ContextMenu(func(menu *ui.Menu) {
+				menu.Item(uiT311).OnClick(a.openMacroGroupManager)
+			}).Children(func() {
 				ui.Text(uiT182).Style(s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted)))
 				ui.Spacer()
+				a.smallIconButton(iconFolder, uiT311, a.openMacroGroupManager)
 				a.smallIconButton(iconPlus, uiT228, func() { a.openMacroForm("") })
 			})
-			for _, m := range macros {
-				m := m
-				ui.Button("").Label(m.Name).Style(listRowStyle(s.Of(
-					s.Width(s.Fill), s.Height(34), s.Padding(0, 8), s.Gap(8), s.Direction(s.Horizontal),
-					s.Align(s.Center), s.Justify(s.Start), s.Radius(6), s.Background(s.Transparent),
-					s.BorderWidth(0), s.TextColor(s.Palette.Text), s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-				))).OnClick(func() { a.runMacro(m.Command) }).ContextMenu(func(menu *ui.Menu) {
-					menu.Item(uiT358).OnClick(func() { a.runMacro(m.Command) })
-					menu.Item(uiT319).OnClick(func() { a.openMacroForm(m.ID) })
-					menu.Item(uiT088).OnClick(func() { a.removeMacro(m.ID) })
-				}).Children(func() {
-					ui.Icon(iconTerminal).Style(iconStyle(13), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-					ui.Text(m.Name).Style(listGrowCellStyle(1, 0, s.FontSize(12), s.TextColor(s.Palette.Text))).Tooltip(m.Name)
-					if m.Dangerous {
-						ui.Icon(iconShield).Style(iconStyle(11), s.NoShrink(true), s.TextColor(s.Palette.Warning))
-					}
-					if m.Shortcut != "" {
-						ui.Badge(m.Shortcut).Style(s.Of(s.FontSize(9), s.Padding(0, 4), s.Background(s.Palette.Background),
-							s.TextColor(s.Palette.TextMuted), s.NoShrink(true)))
+			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					for _, view := range views {
+						key := "mf:" + view.group.ID
+						expanded := a.macroExpanded.Has(key)
+						a.macroGroupSidebarRow(view.group, expanded)
+						if !expanded {
+							continue
+						}
+						for _, macro := range view.macros {
+							a.macroSidebarRow(macro)
+						}
 					}
 				})
-			}
+			})
 		})
 	})
 }
@@ -2832,7 +2878,7 @@ func (a *app) openHostForm(h *model.Host) {
 		} else {
 			f.group.Set(uiT244)
 		}
-		f.auth.Set(string(model.AuthAgent))
+		f.auth.Set(string(defaultHostAuth))
 		f.keyPath.Set("~/.ssh/id_ed25519")
 		f.certPath.Set("")
 		f.password.Set("")
@@ -3181,10 +3227,16 @@ func (a *app) hostFormDialog() {
 				makeInput().Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
 			})
 		}
+		areaField := func(label, placeholder string, value *ui.Signal[string], height *ui.Signal[float32]) {
+			ui.Column().Style(s.Gap(4)).Children(func() {
+				ui.Text(label).Style(s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted)))
+				components.ResizableTextArea(value, height, label, placeholder, uiT1236)
+			})
+		}
 		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
 				ui.Text(uiT103).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
-				ui.TextInput(f.name).Placeholder("prod-web-01").Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
+				ui.TextInput(f.name).Placeholder(uiT1235).Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
 			})
 			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
 				ui.Text(uiT079).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
@@ -3205,7 +3257,7 @@ func (a *app) hostFormDialog() {
 		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
 				ui.Text(uiT276).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
-				ui.TextInput(f.user).Placeholder("deploy").Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
+				ui.TextInput(f.user).Placeholder("root").Style(s.Width(s.Fill), s.Height(30), s.FontSize(12))
 			})
 			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
 				ui.Text(uiT327).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
@@ -3229,9 +3281,7 @@ func (a *app) hostFormDialog() {
 				return ui.TextInput(f.password).Password(true).Placeholder(uiT377)
 			})
 		})
-		field(uiT279, func() *ui.TextInputElement {
-			return ui.TextInput(f.startup).Placeholder("tmux new -A -s main")
-		})
+		areaField(uiT279, "tmux new -A -s main", f.startup, f.startupHeight)
 		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
 				ui.Text(uiT256).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
@@ -3352,6 +3402,8 @@ func (a *app) view(win *mygo.Window) {
 	a.startupErrorDialog()
 	a.clipboardDialog()
 	a.macroDialog()
+	a.macroGroupManagerDialog()
+	a.macroGroupDeleteDialog()
 	a.macroConfirmDialog()
 	a.historyDialog()
 	a.tunnelDeleteDialog()

@@ -51,6 +51,7 @@ type Services struct {
 	Sessions       *SessionService
 	History        *HistoryService
 	Macros         *MacroService
+	MacroGroups    *MacroGroupService
 	Credentials    *CredentialService
 	HostKeys       *HostKeyService
 	Connections    *ConnectionManager
@@ -77,7 +78,8 @@ func NewServices(deps ServicesDeps) *Services {
 	hostKeys := NewHostKeyService(deps.HostKeyStore, deps.HostKeyConfirmer)
 	sessions := NewSessionService(deps.Sessions)
 	history := NewHistoryService(deps.History, settings)
-	macros := NewMacroService(deps.Macros)
+	macroGroups := NewMacroGroupService(deps.Macros)
+	macros := NewMacroService(deps.Macros, macroGroups)
 	connections := NewConnectionManager(ConnectionManagerDeps{
 		SSH: deps.SSH, Terminals: deps.Terminal, Credentials: credentials, Settings: settings,
 		HostKeys: hostKeys, Hosts: hosts, Identities: identities, Prompter: deps.SecretPrompter,
@@ -103,7 +105,7 @@ func NewServices(deps ServicesDeps) *Services {
 	groups.AddHostRemovalListener(aiService.Ops().InvalidateHosts)
 	return &Services{
 		Hosts: hosts, Groups: groups, Identities: identities, Settings: settings,
-		Sessions: sessions, History: history, Macros: macros, Credentials: credentials,
+		Sessions: sessions, History: history, Macros: macros, MacroGroups: macroGroups, Credentials: credentials,
 		HostKeys: hostKeys, Connections: connections,
 		SFTP: deps.SFTP, Transfer: transfers, TunnelProfiles: tunnelProfiles, Tunnels: tunnels,
 		Shell: deps.Shell, Imports: imports,

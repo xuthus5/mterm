@@ -483,7 +483,7 @@ func (p *terminalThemePickerState) refresh(a *app) {
 		}
 		p.selected.Set(selected)
 	}
-	if ctx := currentThemeContext(); ctx != nil {
+	if ctx := activeUIContext(); ctx != nil {
 		ctx.Toast(uiT1204)
 	}
 }

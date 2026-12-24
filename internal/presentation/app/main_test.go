@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mterm/internal/domain/model"
+	"mterm/internal/presentation/components"
 	"mterm/internal/presentation/theme"
 )
 
@@ -101,6 +102,104 @@ func TestHostFormRejectsUnreadableExplicitCertificate(t *testing.T) {
 	}
 	if !strings.Contains(a.form.err.Peek(), "证书") {
 		t.Fatalf("form error = %q", a.form.err.Peek())
+	}
+}
+
+func TestNewHostFormDefaultsToPasswordWithClearPrompts(t *testing.T) {
+	a := uiAppFixture(t)
+	a.openHostForm(nil)
+	if got := a.form.auth.Peek(); got != string(model.AuthPassword) {
+		t.Fatalf("new host form auth = %q, want %q", got, model.AuthPassword)
+	}
+
+	tt := ui.NewTester(func() { a.hostFormDialog() }, 900, 760)
+	tt.Frame()
+	if !tt.HasExactText(uiT134) {
+		t.Fatalf("password label is missing: %v", tt.Texts())
+	}
+	placeholders := make(map[string]bool)
+	for _, info := range tt.AccessAll() {
+		if info.Placeholder != "" {
+			placeholders[info.Placeholder] = true
+		}
+	}
+	for _, want := range []string{uiT1235, uiT013, "root", uiT377, uiT325} {
+		if !placeholders[want] {
+			t.Errorf("placeholder %q is missing from the new host form", want)
+		}
+	}
+}
+
+func TestHostFormStartupCommandSupportsMultilineAndDragResize(t *testing.T) {
+	a := uiAppFixture(t)
+	a.openHostForm(nil)
+	a.form.addr.Set("127.0.0.9")
+	a.form.user.Set("root")
+
+	tt := ui.NewTester(func() { a.hostFormDialog() }, 900, 760)
+	tt.Frame()
+	defer tt.Close()
+
+	area, ok := tt.AccessByRole(ui.RoleTextField, uiT279)
+	if !ok {
+		t.Fatal("startup command text area is missing")
+	}
+	tt.ClickAt(area.Bounds.Center())
+	tt.Type("echo first")
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("echo second")
+	if got := a.form.startup.Peek(); got != "echo first\necho second" {
+		t.Fatalf("startup command after Enter = %q", got)
+	}
+
+	grip, ok := tt.AccessByRole(ui.RoleSplitter, uiT1236)
+	if !ok {
+		t.Fatal("startup command resize grip is missing")
+	}
+	before := a.form.startupHeight.Peek()
+	point := grip.Bounds.Center()
+	tt.Drag(point, ui.Point{X: point.X, Y: point.Y + 40})
+	if got, want := a.form.startupHeight.Peek(), before+40; got != want {
+		t.Fatalf("startup height after drag = %.0f, want %.0f", got, want)
+	}
+	area, ok = tt.AccessByRole(ui.RoleTextField, uiT279)
+	if !ok || area.Bounds.H < before+39 {
+		t.Fatalf("startup text area bounds did not grow: %+v", area.Bounds)
+	}
+
+	if err := tt.Focus(uiT1236); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyDown)
+	if got, want := a.form.startupHeight.Peek(), before+40+components.ResizableTextAreaKeyboardStep; got != want {
+		t.Fatalf("startup height after keyboard resize = %.0f, want %.0f", got, want)
+	}
+	tt.Key(0, ui.KeyEnd)
+	if got := a.form.startupHeight.Peek(); got != components.ResizableTextAreaMaxHeight {
+		t.Fatalf("startup height after End = %.0f, want max", got)
+	}
+	tt.Key(0, ui.KeyHome)
+	if got := a.form.startupHeight.Peek(); got != components.ResizableTextAreaMinHeight {
+		t.Fatalf("startup height after Home = %.0f, want min", got)
+	}
+
+	a.saveHostForm()
+	hosts, err := a.services.Hosts.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, host := range hosts {
+		if host.Addr != "127.0.0.9" {
+			continue
+		}
+		found = true
+		if host.Startup != "echo first\necho second" {
+			t.Fatalf("saved startup command = %q", host.Startup)
+		}
+	}
+	if !found {
+		t.Fatal("host with multiline startup command was not saved")
 	}
 }
 

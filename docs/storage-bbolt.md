@@ -1,6 +1,7 @@
 # mterm bbolt 存储设计
 
-状态：已落地（schema version 2）  
+状态：已落地（schema version 4）
+
 适配器：`internal/infrastructure/store/bbolt`  
 唯一结构化数据文件：`<UserData>/mterm.db`
 
@@ -24,10 +25,10 @@
 
 ## 2. Schema 与迁移
 
-- 当前 `SchemaVersion = 3`，记录在 `meta/schema_version`。
+- 当前 `SchemaVersion = 4`，记录在 `meta/schema_version`。
 - 打开时先检查版本再创建 bucket：高于当前版本返回 `ErrFutureSchema`，且不修改文件。
 - 非法版本值（非整数、负数或空值）返回 `ErrCorrupt`。
-- 较旧版本通过 `migrateTx` 按升序执行 Go 迁移函数：`0 -> 1` 补齐初始化 bucket，`1 -> 2` 新增 `tunnels` bucket，`2 -> 3` 新增 `audit` bucket。
+- 较旧版本通过 `migrateTx` 按升序执行 Go 迁移函数：`0 -> 1` 补齐初始化 bucket，`1 -> 2` 新增 `tunnels` bucket，`2 -> 3` 新增 `audit` bucket，`3 -> 4` 新增 `macro_groups` bucket 并把未分组宏迁移到默认宏分组。
 - bbolt 迁移与旧 JSON 无关；旧 JSON 数据不导入。
 - 缺失 bucket、损坏数据库文件或无法解码的 JSON 值返回 `ErrCorrupt`，不静默重置。
 
@@ -39,12 +40,14 @@
 | `meta` | `active_tab` | 活动标签索引 |
 | `meta` | `history_seq` | 单调递增历史序号 |
 | `meta` | `history_count` | 当前历史条目数（追加/裁剪同事务维护） |
+| `meta` | `default_group_seeded` / `macro_default_group_seeded` | 会话分组与宏分组的默认分组一次性预置标记 |
 | `hosts` | `hostID` | `model.Host` JSON |
 | `groups` | `groupID` | `model.Group` JSON |
 | `identities` | `identityID` | `model.Identity` JSON（不含私钥内容） |
 | `identity_paths` | 规范化路径 | `identityID` 字符串索引 |
 | `sessions` | 8 字节大端位置 | `model.SessionRecord` JSON |
-| `macros` | 8 字节大端位置 | `model.Macro` JSON |
+| `macros` | 8 字节大端位置 | `model.Macro` JSON（`groupId` 指向 `macro_groups`） |
+| `macro_groups` | `groupID` | 宏分组 `model.Group` JSON |
 | `history` | 8 字节 UnixMilli + 8 字节序号，大端 | `model.HistoryEntry` JSON |
 | `credentials` | `hostID#password` / `hostID#passphrase`、`mcp#server_token`、`assistant#provider#<id>#api_key` | 原始凭据字节（当前明文） |
 | `settings` | `ui` / `terminal` / `connection` / `security` / `transfer` / `shortcuts` / `mcp` / `ai-assistant` | 对应设置分组 JSON |
@@ -110,6 +113,23 @@ composition root 再关闭 bbolt。`window_state` 不产生 `window-state.json`�
 保留现有选择。只有当前默认分组拒绝删除；切换默认后原“默认分组”恢复为普通
 分组，可删除且重启不会再次创建；`PutGroup` / `SetDefaultGroup` 保证默认标记唯一。
 隧道配置不提供导出或备份。
+
+### 3.6 宏分组
+
+`macro_groups` bucket 独立于会话 `groups` bucket。新库首次打开时通过
+`ensureDefaultMacroGroupTx` 与 `meta/macro_default_group_seeded` 预置 ID
+`default`、名称“默认分组”的初始宏分组；已有自定义默认分组时保留其选择。
+旧版本宏在 schema 4 迁移时自动归属当前默认宏分组，之后每次打开也会修正
+空或失效的分组引用，不保留未分组宏。
+
+同一时刻最多一个宏 `IsDefault`：`PutMacroGroup` 与 `SetDefaultMacroGroup`
+在单事务内切换默认标记。只有当前默认宏分组拒绝删除；切换默认后原“默认分组”
+可按普通分组删除且重启不会复活。删除非默认宏分组时：
+
+- 默认模式在单事务内把该分组下的宏迁移到当前默认宏分组并保留原有顺序；
+- 显式级联模式在单事务内删除该分组下的全部宏，再删除分组。
+
+宏分组重命名、默认切换、迁移和级联删除均不改变未涉及分组的宏顺序或快捷键配置。
 
 ## 4. 事务与并发纪律
 

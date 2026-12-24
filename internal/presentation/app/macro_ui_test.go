@@ -72,6 +72,47 @@ func TestMacroDialogWarnsWhenShortcutOverridesBuiltin(t *testing.T) {
 	}
 }
 
+func TestMacroCommandSupportsMultilineAndDragResize(t *testing.T) {
+	a := uiAppFixture(t)
+	a.openMacroForm("")
+	a.macroName.Set("multi-line")
+	tt := ui.NewTester(func() { a.macroDialog() }, 900, 700)
+	tt.Frame()
+	defer tt.Close()
+
+	command, ok := tt.AccessByRole(ui.RoleTextField, uiT111)
+	if !ok {
+		t.Fatal("macro command text area is missing")
+	}
+	tt.ClickAt(command.Bounds.Center())
+	tt.Type("echo first")
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("echo second")
+	if got := a.macroCommand.Peek(); got != "echo first\necho second" {
+		t.Fatalf("macro command after Enter = %q", got)
+	}
+
+	grip, ok := tt.AccessByRole(ui.RoleSplitter, uiT1236)
+	if !ok {
+		t.Fatal("macro command resize grip is missing")
+	}
+	before := a.macroCommandHeight.Peek()
+	point := grip.Bounds.Center()
+	tt.Drag(point, ui.Point{X: point.X, Y: point.Y + 32})
+	if got, want := a.macroCommandHeight.Peek(), before+32; got != want {
+		t.Fatalf("macro command height after drag = %.0f, want %.0f", got, want)
+	}
+
+	a.saveMacroForm()
+	items, err := a.services.Macros.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Command != "echo first\necho second" {
+		t.Fatalf("saved multiline macro = %#v", items)
+	}
+}
+
 func TestMacroSidebarRefreshesImmediatelyAfterCreateEditDelete(t *testing.T) {
 	a := uiAppFixture(t)
 	a.nav.Set(2)

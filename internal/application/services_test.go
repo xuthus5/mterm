@@ -347,6 +347,80 @@ func TestSettingsHistoryAndMacroServices(t *testing.T) {
 	}
 }
 
+func TestMacroGroupsDefaultProtectionAndDeletionModes(t *testing.T) {
+	f := newServiceFixture(t)
+	initial, ok, err := f.services.MacroGroups.Default()
+	if err != nil || !ok || initial.ID != model.DefaultGroupID || initial.Name != model.DefaultGroupName || !initial.IsDefault {
+		t.Fatalf("initial macro default = %+v, ok %v, err %v", initial, ok, err)
+	}
+	first, err := f.services.MacroGroups.Save(model.Group{ID: "mg-first", Name: "first", Sort: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.services.MacroGroups.Save(model.Group{ID: "mg-second", Name: "second", Sort: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.services.MacroGroups.SetDefault(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.services.MacroGroups.RemoveWithDelete(first.ID); !errors.Is(err, domain.ErrDefaultGroup) {
+		t.Fatalf("RemoveWithDelete(default) = %v, want ErrDefaultGroup", err)
+	}
+	if err := f.services.MacroGroups.RemoveWithDefault(first.ID); !errors.Is(err, domain.ErrDefaultGroup) {
+		t.Fatalf("RemoveWithDefault(default) = %v, want ErrDefaultGroup", err)
+	}
+
+	defaulted, err := f.services.Macros.Upsert("", model.Macro{Name: "defaulted", Command: "pwd"})
+	if err != nil || defaulted.GroupID != first.ID {
+		t.Fatalf("new macro default group = %q, %v; want %q", defaulted.GroupID, err, first.ID)
+	}
+	if _, err := f.services.Macros.Upsert("", model.Macro{Name: "bad", Command: "ls", GroupID: "missing"}); err == nil {
+		t.Fatal("macro accepted an unknown group")
+	}
+	moving, err := f.services.Macros.Upsert("", model.Macro{Name: "moving", Command: "ls", GroupID: second.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.services.MacroGroups.RemoveWithDefault(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	macros, err := f.services.Macros.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, macro := range macros {
+		if macro.ID == moving.ID && macro.GroupID != first.ID {
+			t.Fatalf("moving macro group = %q, want %q", macro.GroupID, first.ID)
+		}
+	}
+
+	third, err := f.services.MacroGroups.Save(model.Group{ID: "mg-third", Name: "third", Sort: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doomed, err := f.services.Macros.Upsert("", model.Macro{Name: "doomed", Command: "df -h", GroupID: third.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := f.services.MacroGroups.RemoveWithDelete(third.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != doomed.ID {
+		t.Fatalf("removed macros = %v, want [%s]", removed, doomed.ID)
+	}
+	macros, err = f.services.Macros.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, macro := range macros {
+		if macro.ID == doomed.ID {
+			t.Fatalf("macro survived group cascade: %+v", macros)
+		}
+	}
+}
+
 func TestCredentialServiceFlow(t *testing.T) {
 	f := newServiceFixture(t)
 	if err := f.services.Credentials.Set("h1#password", "disk"); err != nil {
