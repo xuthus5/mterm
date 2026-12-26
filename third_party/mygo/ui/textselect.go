@@ -50,6 +50,9 @@ type selScope struct {
 	start         [2]textPoint
 	unit          int
 	dragging      bool
+	// finger says a finger made the selection: it has handles that drag
+	// its ends (touch_text.go), which the mouse's has not.
+	finger bool
 	// edge scrolls the container around while the pointer drags near its
 	// edges.
 	edge edgeScroll
@@ -300,6 +303,9 @@ func (sc *selScope) sync() {
 		sc.hooked = true
 		e.afterFrame(sc.check)
 	}
+	if primary := e.primarySelection(); primary != nil {
+		e.publishPrimary(primary, sc.el, sc.plainText(sc.shown))
+	}
 	if sc.sig != nil {
 		sc.sig.Set(sc.sig.Peek() + 1)
 	}
@@ -356,7 +362,7 @@ func (sc *selScope) textAt(p Point) textPoint {
 		lay, ox, oy := sc.layout(id)
 		clip, q := e.clipOf(id), e.unpose(id, p)
 		posed := q != p
-		if posed && e.shownBox(id).Intersect(clip).Empty() {
+		if posed && e.shownBox(id).Intersect(e.shownClip(id)).Empty() {
 			continue
 		}
 		for _, ln := range lay.Lines {
@@ -452,6 +458,7 @@ func (sc *selScope) pointer(ev PointerEvent) {
 			sc.anchor = at
 		}
 		sc.caret, sc.unit, sc.dragging, sc.goal = at, max(1, min(ev.Clicks, 3)), true, false
+		sc.finger = ev.Pointer == PointerTouch
 		if sc.unit > 1 {
 			a, b := sc.unitAt(at, sc.unit)
 			sc.anchor, sc.caret = textPoint{at.id, a}, textPoint{at.id, b}
@@ -518,20 +525,15 @@ func (s *edgeScroll) drag(e *engine, from nodeID, at Point, on func() bool, foll
 		if !sx && !sy {
 			continue
 		}
-		b := e.absRect(id)
+		b, p := e.absRect(id), e.unpose(id, at)
 		var dx, dy float32
 		if sx {
-			dx = dragScrollSpeed(s.at.X-b.X, b.W)
+			dx = dragScrollSpeed(p.X-b.X, b.W)
 		}
 		if sy {
-			dy = dragScrollSpeed(s.at.Y-b.Y, b.H)
+			dy = dragScrollSpeed(p.Y-b.Y, b.H)
 		}
-		x := e.x(id)
-		ox, oy := x.scrollX, x.scrollY
-		if dx != 0 || dy != 0 {
-			e.scrollBy(id, dx, dy)
-		}
-		if x.scrollX == ox && x.scrollY == oy {
+		if dx == 0 && dy == 0 || !e.edgeStep(id, dx, dy) {
 			return
 		}
 		follow(s.at)
@@ -606,6 +608,12 @@ func (sc *selScope) copy() {
 			return
 		}
 	}
+	if cb := sc.e.host.clipboard(); cb != nil {
+		cb.WriteText(sc.plainText(parts))
+	}
+}
+
+func (sc *selScope) plainText(parts []SelectedText) string {
 	var out strings.Builder
 	for i, p := range parts {
 		if i > 0 {
@@ -618,9 +626,7 @@ func (sc *selScope) copy() {
 		}
 		out.WriteString(string([]rune(p.Text)[p.Start:p.End]))
 	}
-	if cb := sc.e.host.clipboard(); cb != nil {
-		cb.WriteText(out.String())
-	}
+	return out.String()
 }
 
 // key copies, selects all, and moves the selection's caret with Shift
@@ -770,14 +776,14 @@ func (e *engine) selectableBox(el Element, id nodeID) {
 	sc.made = true
 	if x.scope == sc {
 		// The widget's own handlers hear the pointer and the focus too.
-		x.onPointer = beforePointer(sc.pointer, x.onPointer)
+		x.onPointer, x.fingerPans = beforePointer(sc.pointer, x.onPointer), x.onPointer == nil || x.fingerPans
 		if own := x.onFocus; own != nil {
 			x.onFocus = func(on bool) { sc.focus(on); own(on) }
 		} else {
 			x.onFocus = sc.focus
 		}
 	} else {
-		x.onPointer = sc.pointer
+		x.onPointer, x.fingerPans = sc.pointer, true
 		x.onFocus = sc.focus
 	}
 	// Keys the selection does not take go to the container's own.

@@ -72,6 +72,10 @@ const (
 	// blocking says a computation's loading boundary was told it waits
 	// for it (see hold).
 	blocking
+	// threw says a memo's last computation panicked, or that of a memo it
+	// read did as it was made sure up to date: what read it then failed
+	// with it, and hears of its next value though it is the one before.
+	threw
 )
 
 // unsettled are the statuses of a computation that waited or failed,
@@ -267,6 +271,21 @@ func CheckWrite() {
 	}
 }
 
+// UsedOffMain, when set, is called as a signal, memo, async, set or store
+// is written, or read with Get outside any memo or effect, or a memo read
+// with Peek, which may compute it. It reports whether that is on another
+// goroutine than the main one, and tells of it then: the graph is the main
+// one's, unguarded, and what another does to it breaks it, to panic later
+// in a use that did nothing wrong. A read while a memo or effect runs, the
+// hot path, is not asked about: a goroutine that keeps reading meets the
+// other sooner or later. ui sets it in development builds.
+var UsedOffMain func(write bool) bool
+
+// offMain asks UsedOffMain about a use of the graph.
+func offMain(write bool) bool {
+	return DisposedMemoDiagnostics && UsedOffMain != nil && UsedOffMain(write)
+}
+
 // Tracking reports whether a memo or effect is running whose reads it
 // follows: a getter that reads a signal for them alone, and is read as a
 // snapshot elsewhere, reads it only then, which reports no untracked read.
@@ -276,6 +295,9 @@ func Tracking() bool { return rt.observer != nil }
 func track(src *node) {
 	obs := rt.observer
 	if obs == nil {
+		if offMain(false) {
+			return
+		}
 		if (rt.owner != nil || rt.ownerNode != nil) && !rt.untracked && UntrackedRead != nil {
 			UntrackedRead()
 		}
@@ -353,6 +375,9 @@ func (r *runtime) unsubscribe(l *link) {
 	if src.subs == nil && src.unwatched != nil {
 		src.unwatched()
 	}
+	if len(failedMemos) > 0 && src.kind == kindMemo {
+		settleUnread()
+	}
 }
 
 // saved is what a run of a node puts back as it ends.
@@ -361,12 +386,16 @@ type saved struct {
 	owner     *Owner
 	ownerNode *node
 	out       outsideMark
+	scope     int
 }
 
 // begin starts a run of obs: the reads that follow are tracked to it, and
 // what it makes belongs to it.
 func begin(obs *node) saved {
-	s := saved{observer: rt.observer, owner: rt.owner, ownerNode: rt.ownerNode}
+	s := saved{observer: rt.observer, owner: rt.owner, ownerNode: rt.ownerNode, scope: -1}
+	if EnterScope != nil && obs.owner != nil && obs.owner.scope != nil {
+		s.scope = EnterScope(obs.owner.scope)
+	}
 	if rt.out != nil {
 		s.out = markOutside()
 	}
@@ -407,6 +436,9 @@ func end(obs *node, s saved, ok bool) {
 	obs.flags &^= running
 	rt.computing--
 	rt.observer, rt.owner, rt.ownerNode = s.observer, s.owner, s.ownerNode
+	if s.scope >= 0 {
+		ExitScope(s.scope)
+	}
 	if obs.flags&disposed != 0 {
 		// Disposed as it ran: what it read since holds it no longer.
 		unlinkDeps(obs)
@@ -414,6 +446,9 @@ func end(obs *node, s saved, ok bool) {
 	if rt.computing == 0 && rt.batch == 0 && !rt.flushing && rt.count > 0 {
 		// Writes made while it ran, as an effect made at mount writes.
 		flush()
+	}
+	if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+		settleGone()
 	}
 }
 
@@ -423,10 +458,7 @@ func enqueue(n *node) {
 		return
 	}
 	n.flags |= queued
-	i := int(n.depth) + 1
-	if i < 0 {
-		i = 0
-	}
+	i := max(int(n.depth)+1, 0)
 	for len(rt.heads) <= i {
 		rt.heads = append(rt.heads, nil)
 		rt.tails = append(rt.tails, nil)
@@ -510,7 +542,11 @@ func refresh(m *node) {
 		changed := false
 		for l := m.deps; l != nil; l = l.nextDep {
 			if l.src.kind == kindMemo {
+				// threw stays if this panics, as m's readers then fail.
+				was := m.status & threw
+				m.status |= threw
 				refresh(l.src)
+				m.status = m.status&^threw | was
 			}
 			if l.version != l.src.version {
 				changed = true
@@ -523,6 +559,9 @@ func refresh(m *node) {
 		}
 	}
 	old := m.version
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		defer DeferDisposedReports()()
+	}
 	if m.self.compute() {
 		m.version++
 	}
@@ -545,6 +584,7 @@ func refreshCaught(m *node) {
 
 // changed is called after a signal's value changed.
 func changed(src *node) {
+	offMain(true)
 	src.version++
 	rt.epoch++
 	for l := src.subs; l != nil; l = l.nextSub {
@@ -565,6 +605,9 @@ func Batch(fn func()) {
 		if rt.batch == 0 && rt.computing == 0 {
 			flush()
 		}
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
+		}
 	}()
 	fn()
 }
@@ -581,6 +624,9 @@ func Handle(fn func()) {
 		rt.batch--
 		if rt.batch == 0 && rt.computing == 0 {
 			flush()
+		}
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
 		}
 	}()
 	fn()
@@ -609,7 +655,12 @@ func flush() {
 	}
 	rt.flushing = true
 	rt.flushes++
-	defer func() { rt.flushing = false }()
+	defer func() {
+		rt.flushing = false
+		if DisposedMemoDiagnostics && (gone.memos != nil || gone.revived != nil) {
+			settleGone()
+		}
+	}()
 	for {
 		drain()
 		if len(rt.after) == 0 {

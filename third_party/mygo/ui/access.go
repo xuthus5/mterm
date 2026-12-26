@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
@@ -183,7 +184,9 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		return v.Empty() && !box.Empty()
 	}
 	// clip is what the window shows of the content around the node: the
-	// boxes, inside their borders, of the ancestors that clip.
+	// boxes, inside their borders, of the ancestors that clip, and the
+	// parts of the ancestors that paint (paintedPart), which the node
+	// cuts by its own.
 	// walk describes id and what is inside it, under the node at parent,
 	// and reports whether what it described depends on more than the
 	// nodes marked (volatile, accessReuse). rolesSame tells that the
@@ -209,7 +212,18 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			}
 			off = off || x.accessDisabled
 		}
-		entry := accessEntry(off, gone, scrolled, inText)
+		if n.kind != kindGroup {
+			if n.lifted {
+				// Flying, it paints in the window's clip (paintLifted).
+				clip = Rect{0, 0, e.width, e.height}
+			}
+			if part, ok := e.paintedPart(id); ok {
+				clip = clip.Intersect(part)
+			}
+		}
+		// The clip it is entered under, as accessReuse compares it: not
+		// yet cut by its own overflow.
+		entry, entered := accessEntry(off, gone, scrolled, inText), clip
 		if reuse && rolesSame && e.accessReuse(t, id, n, parent, entry, clip) {
 			return false
 		}
@@ -218,9 +232,14 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		}
 		start := len(t.Nodes)
 		// What reads more than its node's state: the app's Access
-		// function, nodes it names (relations, Controls), nodes added
-		// (accessIn), and its parent's node standing for it (fold).
-		volatile = x != nil && (x.access != nil || x.rel != nil || len(x.controls) > 0 || x.accessIn != nil || x.accessFold)
+		// function, a TextInputClient whose text and selection live
+		// outside the node, nodes it names (relations, Controls), nodes
+		// added (accessIn), and its parent's node standing for it (fold).
+		isClient := false
+		if x != nil {
+			_, isClient = x.widget.(*clientEditor)
+		}
+		volatile = x != nil && (x.access != nil || x.rel != nil || len(x.controls) > 0 || x.accessIn != nil || x.accessFold || isClient)
 		childRoles := rolesSame
 		at := parent
 		leaf := false
@@ -293,17 +312,21 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 					x.rel.describe(an)
 				}
 				if x.props != nil {
-					// What the app told of it (access_props.go), of a read
-					// only or multiline value only where it has one.
+					// What the app told of it (access_props.go), keeping read-only,
+					// multiline and placeholder only on roles that have them.
 					before := an.States
+					beforePlaceholder := an.Placeholder
 					x.props.describe(an)
 					const own = platform.AccessReadOnly | platform.AccessMultiline
 					keep := platform.AccessStates(0)
-					if !e.toldReadOnly(t, x, an) {
+					if !e.toldReadOnly(t, x, an) || isClient && before&platform.AccessReadOnly != 0 {
 						keep |= platform.AccessReadOnly
 					}
 					if an.Role != platform.RoleTextField || editsText(x) {
 						keep |= platform.AccessMultiline
+						if an.Role != platform.RoleComboBox || editsText(x) {
+							an.Placeholder = beforePlaceholder
+						}
 					}
 					an.States = an.States&^(own&keep) | before&own&keep
 				}
@@ -346,6 +369,11 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				// named by their content too, and show what is inside
 				// them, as a toast's button or a header's sort button.
 				an.Label = e.innerText(id)
+			}
+			if n.flags&flagTip != 0 && x != nil && x.desc != "" && x.desc == an.Label {
+				// A tip repeating the name would be read twice (as HTML-AAM
+				// has it of title).
+				an.Description = dropLines(an.Description, x.desc)
 			}
 			if (an.Role == platform.RoleRegion || an.Role == platform.RoleForm) && an.Label == "" {
 				// Only a region or a form with a name is a landmark.
@@ -390,7 +418,7 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		}
 		if leaf {
 			if record {
-				e.recordAccess(id, n, start, len(t.Nodes), entry, clip, volatile)
+				e.recordAccess(id, n, start, len(t.Nodes), entry, entered, volatile)
 			}
 			return volatile
 		}
@@ -404,7 +432,7 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			}
 		}
 		if record {
-			e.recordAccess(id, n, start, len(t.Nodes), entry, clip, volatile)
+			e.recordAccess(id, n, start, len(t.Nodes), entry, entered, volatile)
 		}
 		return volatile
 	}
@@ -429,6 +457,36 @@ func (e *engine) innerBox(id nodeID) Rect {
 	r := e.shownBox(id)
 	t, rr, b, l := e.style(id).borders()
 	return Rect{r.X + l, r.Y + t, max(r.W-l-rr, 0), max(r.H-t-b, 0)}
+}
+
+// paintedPart returns the part of id's box that paints, of it and of
+// what is inside it, as the box bounding it in the window, posed, and
+// whether it is not all of it: what its ClipInset leaves of the part
+// visiblePart says shows.
+func (e *engine) paintedPart(id nodeID) (Rect, bool) {
+	st := e.paintStyle(id)
+	collapsing := e.n(id).flags&flagMoving != 0 && e.ext[id].motion.collapse < 1
+	if !collapsing && !st.Collapse && !st.BackfaceHidden && !st.ClipInset.IsSet() {
+		return Rect{}, false
+	}
+	box := e.absRect(id)
+	part, cut := e.visiblePart(id, box)
+	if st.ClipInset.IsSet() {
+		in := st.ClipInset.Edges(box.W, box.H)
+		inset := Rect{box.X + in[3], box.Y + in[0], box.W - in[1] - in[3], box.H - in[0] - in[2]}
+		if cut {
+			inset = inset.Intersect(part)
+		}
+		part, cut = inset, true
+	}
+	if !cut {
+		return Rect{}, false
+	}
+	if part.Empty() {
+		// Posed, an empty part may bound some room.
+		return Rect{}, true
+	}
+	return e.posedRect(id, part), true
 }
 
 // setPositions gives the options of a list box, the items of a menu and
@@ -672,12 +730,12 @@ func platformChoice(t *platform.AccessTree) {
 
 // namedByContent reports whether an element of role r without a Label is
 // named by the texts inside it, as ARIA names rows, list items, headers,
-// headings, links and statuses from their content, while it shows what
-// is inside it too.
+// headings, links, statuses and tooltips from their content, while it
+// shows what is inside it too.
 func namedByContent(r platform.AccessRole) bool {
 	switch r {
 	case platform.RoleListItem, platform.RoleRow, platform.RoleTreeItem,
-		platform.RoleColumnHeader, platform.RoleRowHeader, platform.RoleHeading, platform.RoleLink, platform.RoleStatus:
+		platform.RoleColumnHeader, platform.RoleRowHeader, platform.RoleHeading, platform.RoleLink, platform.RoleStatus, platform.RoleTooltip:
 		return true
 	}
 	return false
@@ -988,4 +1046,14 @@ func sameAccessNode(a, b *platform.AccessNode) bool {
 		a.Actions == b.Actions && a.RoleDescription == b.RoleDescription && a.HasPopup == b.HasPopup && a.WebView == b.WebView &&
 		slices.Equal(a.Controls, b.Controls) && slices.Equal(a.DescribedBy, b.DescribedBy) && slices.Equal(a.ErrorMessage, b.ErrorMessage) &&
 		slices.Equal(a.TextRuns, b.TextRuns) && slices.Equal(a.LineBoxes, b.LineBoxes)
+}
+
+// dropLines returns s without the first whole lines of it that read drop.
+func dropLines(s, drop string) string {
+	all := "\n" + s + "\n"
+	before, after, ok := strings.Cut(all, "\n"+drop+"\n")
+	if !ok {
+		return s
+	}
+	return strings.Trim(before+"\n"+after, "\n")
 }

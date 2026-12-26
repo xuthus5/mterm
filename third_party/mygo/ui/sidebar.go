@@ -245,11 +245,12 @@ var sectionArrow = &lazyStyle{make: func() style.Attr {
 		style.GroupHover(style.Opacity(1)))
 }}
 
-// SidebarSection returns a section of a Sidebar under title, holding the
-// items fn makes while open is true, as Finder's: a click on the title
-// shows and hides them, as does its arrow, which shows as the pointer
-// rests on the title. A nil open keeps the section open.
-func SidebarSection(title string, open *Signal[bool], fn func()) Element {
+// SidebarSection returns a section of a Sidebar under title (a string, or
+// a function, signal or memo giving one), holding the items fn makes while
+// open is true, as Finder's: a click on the title shows and hides them, as
+// does its arrow, which shows as the pointer rests on the title. A nil open
+// keeps the section open.
+func SidebarSection[V StringValue](title V, open *Signal[bool], fn func()) Element {
 	return SidebarSectionWith(title, open, SidebarSectionOptions{}, fn)
 }
 
@@ -272,7 +273,7 @@ type SidebarAction struct {
 
 // SidebarSectionWith is SidebarSection with options, as a button on
 // its title.
-func SidebarSectionWith(title string, open *Signal[bool], o SidebarSectionOptions, fn func()) Element {
+func SidebarSectionWith[V StringValue](title V, open *Signal[bool], o SidebarSectionOptions, fn func()) Element {
 	c := cur()
 	e := c.e
 	st := sidebarLooksOf().sectionStyle
@@ -308,7 +309,7 @@ func SidebarSectionWith(title string, open *Signal[bool], o SidebarSectionOption
 		}
 		e.x(head.id).widget = &sidebarSection{open: open}
 		head.Children(func() {
-			Text(title).Style(style.FontSize(max(c.Theme().FontSize-1, 1)), style.FontWeight(style.Semibold),
+			Text(title).Style(style.FontSize(func() float32 { return max(head.fontSize()-1, 1) }), style.FontWeight(style.Semibold),
 				style.TextColor(style.Palette.TextMuted), style.Grow(1), style.SingleLine(true))
 			if open != nil {
 				// Shown while the title is hovered: a group style, which
@@ -336,15 +337,20 @@ func SidebarSectionWith(title string, open *Signal[bool], o SidebarSectionOption
 	return sec
 }
 
-// SidebarItem returns an item of a Sidebar choosing id, showing label
-// after icon, nil for none. Add to it with Children, as a Badge.
-func SidebarItem(id string, icon *SVG, label string) Element {
+// SidebarItem returns an item of a Sidebar choosing id, showing label (a
+// string, or a function, signal or memo giving one) after icon, nil for
+// none. Add to it with Children, as a Badge.
+func SidebarItem[V StringValue](id string, icon *SVG, label V) Element {
 	c := cur()
 	e := c.e
 	// Named by what it shows, as a Badge after its label.
 	el := c.add(kindBox).baseStyle(sidebarLooksOf().itemStyle).Role(RoleTreeItem)
-	it := &sidebarItem{id: id, label: label, level: 1}
-	bindString(label, func(s string) { it.label = s })
+	it := &sidebarItem{id: id, level: 1}
+	bindString(label, func(s string) {
+		if el.node() != 0 {
+			it.label = s
+		}
+	})
 	e.x(el.id).widget = it
 	sb, _ := widgetOf[*sidebarState](e, c.parent)
 	for p := c.parent; p != 0; p = e.n(p).parent {
@@ -400,7 +406,7 @@ func Badge[V StringValue](text V) Element {
 	c := here()
 	el := c.add(kindBox).baseStyle(sidebarLooksOf().badgeStyle)
 	el.Children(func() {
-		Text(text).Style(style.FontSize(max(c.Theme().FontSize-2, 1)), style.SingleLine(true))
+		Text(text).Style(style.FontSize(func() float32 { return max(el.fontSize()-2, 1) }), style.SingleLine(true))
 	})
 	return el
 }

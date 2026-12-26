@@ -45,7 +45,7 @@ func (p *NativePort) options(spec application.TerminalSpec) terminal.Options {
 		Conn:          spec.Conn,
 		Command:       spec.Command,
 		OnTitle:       spec.OnTitle,
-		OnPwd:         spec.OnPwd,
+		OnDirChange:   spec.OnDirChange,
 		OnExit:        spec.OnExit,
 		OnFocus:       spec.OnFocus,
 		OnCopy: func(text string, source terminal.CopySource) {

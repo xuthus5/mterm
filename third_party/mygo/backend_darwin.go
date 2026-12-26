@@ -13,6 +13,8 @@ import (
 
 func newBackend() platform.Backend { return darwin.New() }
 
+func systemFileManager() platform.FileManager { return darwin.FileManager{} }
+
 func enableNotificationSenders() { darwin.EnableNotificationSenders() }
 
 func notificationSendersSupported(b platform.Backend) bool {
@@ -21,6 +23,8 @@ func notificationSendersSupported(b platform.Backend) bool {
 }
 
 func linkNotificationImages() { darwin.LinkNotificationImages() }
+
+func linkNotificationActions() { darwin.LinkNotificationActions() }
 
 func linkContentRules() { darwin.LinkContentRules() }
 
@@ -34,6 +38,10 @@ func linkMenuIcons() { darwin.LinkMenuIcons() }
 
 func linkContextMenus() { darwin.LinkContextMenus() }
 
+func linkFileChoosers() { darwin.LinkFileChoosers() }
+
+func linkTrayFileDrop() { darwin.LinkTrayFileDrop() }
+
 func supportsSessionProxy() bool {
 	version, err := syscall.Sysctl("kern.osrelease")
 	major, _, _ := strings.Cut(version, ".")
@@ -42,3 +50,7 @@ func supportsSessionProxy() bool {
 }
 
 var openProxyStore = darwin.NewProxyDataStore
+
+var launchExecutable = darwin.LaunchExecutable
+
+var fileDragStarter = darwin.FileDragStarter

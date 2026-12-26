@@ -106,7 +106,7 @@ type ConnectionHooks struct {
 	OnHostConnected func(key string, host model.Host)
 
 	OnTitle          func(key, title string)
-	OnPwd            func(key, dir string)
+	OnDirChange      func(key, dir string)
 	OnFocus          func(key string)
 	OnCopyProgram    func()
 	OpenLink         func(link string) bool
@@ -692,8 +692,8 @@ func (m *ConnectionManager) createTerminal(key string, host model.Host, conn io.
 				hook(key, title)
 			}
 		},
-		OnPwd: func(dir string) {
-			if hook := hooks.OnPwd; hook != nil {
+		OnDirChange: func(dir string) {
+			if hook := hooks.OnDirChange; hook != nil {
 				hook(key, dir)
 			}
 		},

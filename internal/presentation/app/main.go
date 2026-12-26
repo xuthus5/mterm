@@ -138,6 +138,7 @@ type app struct {
 	hosts                  *ui.Signal[[]model.Host]
 	groups                 *ui.Signal[[]model.Group]
 	rev                    *ui.Signal[int]
+	titleRev               *ui.Signal[int]
 	paneStates             map[string]connState
 	paneTitles             map[string]string
 	paneW                  *ui.Signal[float32]
@@ -304,6 +305,8 @@ type app struct {
 	uncleanPrevious        bool
 	recovered              []string
 	sessionClosed          bool
+	sessionPersistTimer    *time.Timer
+	sessionPersistGen      uint64
 }
 
 type hostForm struct {
@@ -355,6 +358,7 @@ type promptResult struct {
 
 const tabStep = 134
 const maxOpenTabs = 64
+const sessionPersistDelay = 200 * time.Millisecond
 
 func newApp() *app {
 	a := &app{
@@ -430,6 +434,7 @@ func newApp() *app {
 		hosts:                  ui.NewSignalFunc([]model.Host(nil), func(a, b []model.Host) bool { return reflect.DeepEqual(a, b) }),
 		groups:                 ui.NewSignalFunc([]model.Group(nil), func(a, b []model.Group) bool { return reflect.DeepEqual(a, b) }),
 		rev:                    ui.NewSignal(0),
+		titleRev:               ui.NewSignal(0),
 		hkPrompt:               ui.NewSignal[*hostKeyRequest](nil),
 		hostKeys:               map[string]*hostKeyRequest{},
 		prompt:                 ui.NewSignal[*promptRequest](nil),
@@ -523,8 +528,15 @@ func (a *app) hostByKey(key string) (model.Host, bool) {
 	if h, ok := a.transientHosts[key]; ok {
 		return h, true
 	}
+	return a.hostByID(key)
+}
+
+func (a *app) hostByID(id string) (model.Host, bool) {
+	if id == "" {
+		return model.Host{}, false
+	}
 	for _, h := range a.hosts.Peek() {
-		if h.ID == key {
+		if h.ID == id {
 			return h, true
 		}
 	}
@@ -574,6 +586,9 @@ func (a *app) refreshStore() {
 	}
 	a.hosts.Set(hosts)
 	a.groups.Set(groups)
+	if a.refreshSessionTitles() {
+		a.scheduleSessionPersist()
+	}
 }
 
 func (a *app) setTabStatus(key, status, errText string) {
@@ -612,11 +627,49 @@ func (a *app) setTabStatus(key, status, errText string) {
 // persistSessions saves the tab list without secrets or live connections.
 // Active marks sessions that should reconnect only after an unclean exit.
 func (a *app) persistSessions() {
+	a.cancelScheduledSessionPersist()
 	a.saveSessionRecords(true)
 }
 
 func (a *app) persistSessionsInactive() {
+	a.cancelScheduledSessionPersist()
 	a.saveSessionRecords(false)
+}
+
+func (a *app) scheduleSessionPersist() {
+	if a == nil || a.services == nil || a.sessionClosed {
+		return
+	}
+	if a.sessionPersistTimer != nil {
+		a.sessionPersistTimer.Stop()
+	}
+	a.sessionPersistGen++
+	gen := a.sessionPersistGen
+	a.sessionPersistTimer = time.AfterFunc(sessionPersistDelay, func() {
+		a.onMain(func() {
+			a.runScheduledSessionPersist(gen)
+		})
+	})
+}
+
+func (a *app) runScheduledSessionPersist(gen uint64) {
+	if a == nil || gen != a.sessionPersistGen {
+		return
+	}
+	a.sessionPersistTimer = nil
+	a.sessionPersistGen++
+	a.saveSessionRecords(true)
+}
+
+func (a *app) cancelScheduledSessionPersist() {
+	if a == nil {
+		return
+	}
+	if a.sessionPersistTimer != nil {
+		a.sessionPersistTimer.Stop()
+		a.sessionPersistTimer = nil
+	}
+	a.sessionPersistGen++
 }
 
 func (a *app) saveSessionRecords(allowActive bool) {
@@ -694,6 +747,7 @@ func (a *app) restoreSessions(records []model.SessionRecord, active int) {
 	if len(tabs) == 0 {
 		return
 	}
+	tabs, _ = a.normalizeSessionTitles(tabs)
 	if active < 0 || active >= len(tabs) {
 		active = 0
 	}
@@ -785,26 +839,116 @@ func (a *app) tabByKey(key string) (tabItem, bool) {
 }
 
 func (a *app) terminalTitleChanged(key, title string) {
-	title = sanitizeTerminalTitle(title)
-	if title == "" {
-		return
+}
+
+func sessionTitleWithOrdinal(base string, ordinal int) string {
+	if ordinal <= 1 {
+		return base
 	}
-	a.onMain(func() {
-		tabKey, paneIndex := pane.Parse(key)
-		if paneIndex > 0 {
-			a.paneTitles[key] = title
-			a.rev.Set(a.rev.Peek() + 1)
-			return
-		}
-		tabs := slices.Clone(a.tabs.Peek())
-		for i := range tabs {
-			if tabs[i].key == tabKey && !tabs[i].manualTitle {
-				tabs[i].title = title
+	return fmt.Sprintf(uiT1254, base, ordinal)
+}
+
+func (a *app) sessionTitleBase(tab tabItem) (string, string, bool) {
+	if tab.local {
+		return uiT245, "local", true
+	}
+	h, ok := a.hostByKey(tab.key)
+	if !ok {
+		return "", "", false
+	}
+	identity := h.ID
+	if identity == "" {
+		identity = tab.key
+	}
+	if canonical, ok := a.hostByID(identity); ok {
+		h = canonical
+	}
+	base := h.Label()
+	if base == "" {
+		base = tab.key
+	}
+	return base, "host:" + identity, true
+}
+
+func (a *app) syncPaneTitles(tab tabItem, base string) bool {
+	if a.paneTitles == nil {
+		a.paneTitles = map[string]string{}
+	}
+	keys := tab.paneKeys()
+	if len(keys) <= 1 {
+		if len(keys) == 1 {
+			if _, ok := a.paneTitles[keys[0]]; ok {
+				delete(a.paneTitles, keys[0])
+				return true
 			}
 		}
-		a.tabs.Set(tabs)
-		a.persistSessions()
-	})
+		return false
+	}
+	changed := false
+	for i, key := range keys {
+		title := sessionTitleWithOrdinal(base, i+1)
+		if a.paneTitles[key] != title {
+			a.paneTitles[key] = title
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (a *app) normalizeSessionTitles(tabs []tabItem) ([]tabItem, bool) {
+	out := slices.Clone(tabs)
+	counts := make(map[string]int, len(out))
+	changed := false
+	for i := range out {
+		base, identity, ok := a.sessionTitleBase(out[i])
+		if !ok {
+			continue
+		}
+		counts[identity]++
+		if !out[i].manualTitle {
+			title := sessionTitleWithOrdinal(base, counts[identity])
+			if out[i].title != title {
+				out[i].title = title
+				changed = true
+			}
+		}
+		paneBase := base
+		if out[i].manualTitle && out[i].title != "" {
+			paneBase = out[i].title
+		}
+		if a.syncPaneTitles(out[i], paneBase) {
+			changed = true
+		}
+	}
+	return out, changed
+}
+
+func (a *app) refreshSessionTitles() bool {
+	tabs, changed := a.normalizeSessionTitles(a.tabs.Peek())
+	if !changed {
+		return false
+	}
+	a.tabs.Set(tabs)
+	a.titleRev.Set(a.titleRev.Peek() + 1)
+	return true
+}
+
+func (a *app) sessionPaneDisplayTitle(tab tabItem, key string) string {
+	base, _, ok := a.sessionTitleBase(tab)
+	if !ok {
+		return tab.title
+	}
+	if tab.manualTitle && tab.title != "" {
+		base = tab.title
+	}
+	index := 0
+	for i, candidate := range tab.paneKeys() {
+		if candidate == key {
+			index = i
+			break
+		}
+	}
+	return sessionTitleWithOrdinal(base, index+1)
 }
 
 func sanitizeTerminalTitle(title string) string {
@@ -894,6 +1038,7 @@ func (a *app) openLocalShellTab() {
 		local:  true,
 		panes:  []string{key},
 	})
+	next, _ = a.normalizeSessionTitles(next)
 	a.tabs.Set(next)
 	a.tabIdx.Set(len(next) - 1)
 	a.selected.Set(key)
@@ -977,7 +1122,9 @@ func (a *app) openHostKey(key string, reconnect bool) {
 		return
 	}
 	next := append(slices.Clone(a.tabs.Peek()), tabItem{key: key, title: h.Label(), panes: []string{key}})
+	next, _ = a.normalizeSessionTitles(next)
 	a.tabs.Set(next)
+	a.titleRev.Set(a.titleRev.Peek() + 1)
 	a.tabIdx.Set(len(next) - 1)
 	a.tabScroll.ScrollTo(float32(len(next)-1)*tabStep, 0)
 	a.startConnect(key)
@@ -1026,7 +1173,12 @@ func (a *app) closeTab(i int) {
 	}
 	delete(a.transientHosts, tabs[i].key)
 	next := slices.Delete(slices.Clone(tabs), i, i+1)
+	var titlesChanged bool
+	next, titlesChanged = a.normalizeSessionTitles(next)
 	a.tabs.Set(next)
+	if titlesChanged {
+		a.titleRev.Set(a.titleRev.Peek() + 1)
+	}
 	switch {
 	case len(next) == 0:
 		a.tabIdx.Set(0)
@@ -1064,7 +1216,9 @@ func (a *app) splitTab(tabKey string) string {
 		tabs := slices.Clone(a.tabs.Peek())
 		tabs[i].panes = []string{t.key, second}
 		tabs[i].paneIdx = 1
+		tabs, _ = a.normalizeSessionTitles(tabs)
 		a.tabs.Set(tabs)
+		a.titleRev.Set(a.titleRev.Peek() + 1)
 		a.startConnect(second)
 		return second
 	}
@@ -1146,7 +1300,9 @@ func (a *app) closePane(key string) {
 		if tabs[i].paneIdx >= len(nextKeys) {
 			tabs[i].paneIdx = len(nextKeys) - 1
 		}
+		tabs, _ = a.normalizeSessionTitles(tabs)
 		a.tabs.Set(tabs)
+		a.titleRev.Set(a.titleRev.Peek() + 1)
 		a.rev.Set(a.rev.Peek() + 1)
 		if term := a.terminal(tabs[i].activePane()); term != nil {
 			term.Focus()
@@ -1940,11 +2096,13 @@ func (a *app) copyTerminalSelection() {
 		ui.Current().Toast(uiT337)
 		return
 	}
-	if term.CopySelection() {
-		ui.Current().Toast(uiT166)
+	selection := term.Selection()
+	if selection.Text == "" {
+		ui.Current().Toast(uiT316)
 		return
 	}
-	ui.Current().Toast(uiT316)
+	ui.Current().Clipboard().SetText(selection.Text)
+	ui.Current().Toast(uiT166)
 }
 
 func (a *app) pasteIntoTerminal() {
@@ -2163,7 +2321,6 @@ func (a *app) duplicateHostForTab(key string) (string, bool) {
 		return "", false
 	}
 	id := model.NewID("dup")
-	h.Name = h.Label() + uiT001
 	a.inheritSessionSecrets(key, h.ID, id)
 	a.transientHosts[id] = h
 	return id, true
@@ -2187,8 +2344,9 @@ func (a *app) submitRename() {
 			tabs[i].manualTitle = true
 		}
 	}
+	tabs, _ = a.normalizeSessionTitles(tabs)
 	a.tabs.Set(tabs)
-	a.rev.Set(a.rev.Peek() + 1)
+	a.titleRev.Set(a.titleRev.Peek() + 1)
 	a.persistSessions()
 	a.renameOpen.Set(false)
 }
@@ -2257,7 +2415,11 @@ func (a *app) closeOtherTabs(key string) {
 			a.discardAIAssistantPane(paneKey)
 		}
 	}
+	next, changed := a.normalizeSessionTitles(next)
 	a.tabs.Set(next)
+	if changed {
+		a.titleRev.Set(a.titleRev.Peek() + 1)
+	}
 	a.tabIdx.Set(0)
 	a.selected.Set(next[0].key)
 	a.persistSessions()
@@ -2476,6 +2638,7 @@ func (a *app) sessionTree() {
 						mygo.Clipboard.WriteText(h.User + "@" + h.Addr + ":" + fmt.Sprint(h.Port))
 						ui.Current().Toast(uiT164 + h.User + "@" + h.Addr)
 					})
+					m.Item(uiT1248).OnClick(func() { a.copySessionDetails(*h) })
 					m.Separator()
 					m.Item(uiT321).OnClick(func() { a.openHostForm(h) })
 					m.Item(uiT090).OnClick(func() { a.deleteHost(h.ID) })
@@ -2532,6 +2695,30 @@ func (a *app) sessionTree() {
 		)))
 		tree.SelectionColor(s.Palette.SurfacePressed)
 	})
+}
+
+func (a *app) copySessionDetails(h model.Host) {
+	port := h.Port
+	if port == 0 {
+		port = 22
+	}
+	password := a.sessionCredential(h.ID, h.ID, "", "#password")
+	details := strings.Join([]string{
+		uiT1250 + h.Addr,
+		uiT1251 + strconv.Itoa(port),
+		uiT1252 + h.User,
+		uiT1253 + password,
+	}, "\n")
+	a.writeSensitiveClipboard(details)
+	a.toast(uiT1249)
+}
+
+func (a *app) writeSensitiveClipboard(text string) {
+	if a != nil && a.copyText != nil {
+		a.copyText(text)
+		return
+	}
+	_ = mygo.Clipboard.Write(mygotransfer.TextData(text), mygo.ClipboardOptions{Concealed: true})
 }
 
 func (a *app) overviewNav() {
@@ -2635,6 +2822,7 @@ func (a *app) terminalWorkspace() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
 			a.rev.Get()
+			a.titleRev.Get()
 			if tab, ok := a.currentTabReactive(); ok {
 				a.sessionToolbar(tab)
 			}
@@ -2652,13 +2840,86 @@ func (a *app) currentTabReactive() (tabItem, bool) {
 	return tabs[i], true
 }
 
+type terminalStructure struct {
+	tabIndex  int
+	tabKey    string
+	paneKeys  [2]string
+	paneCount int
+	paneIndex int
+}
+
+type terminalBodyViewKey struct {
+	filePanelRev int
+	structure    terminalStructure
+	dockOpen     bool
+}
+
+type terminalContentViewKey struct {
+	structure terminalStructure
+	rev       int
+}
+
+func (a *app) terminalStructure() terminalStructure {
+	tabs := a.tabs.Get()
+	index := a.tabIdx.Get()
+	key := terminalStructure{tabIndex: index, paneIndex: -1}
+	if index < 0 || index >= len(tabs) {
+		return key
+	}
+	tab := tabs[index]
+	keys := tab.paneKeys()
+	key.tabKey = tab.key
+	key.paneIndex = tab.paneIdx
+	key.paneCount = min(len(keys), len(key.paneKeys))
+	for i := 0; i < key.paneCount; i++ {
+		key.paneKeys[i] = keys[i]
+	}
+	return key
+}
+
+func (a *app) terminalBodyKey() terminalBodyViewKey {
+	structure := a.terminalStructure()
+	key := terminalBodyViewKey{filePanelRev: a.filePanelOpenRev.Get(), structure: structure}
+	tabs := a.tabs.Peek()
+	if structure.tabIndex >= 0 && structure.tabIndex < len(tabs) {
+		key.dockOpen = a.sessionDockOpenForKey(tabs[structure.tabIndex].activePane())
+	}
+	return key
+}
+
+func (a *app) terminalContentKey() terminalContentViewKey {
+	return terminalContentViewKey{structure: a.terminalStructure(), rev: a.rev.Get()}
+}
+
+func (a *app) reactiveTabTitle(tab tabItem) func() string {
+	return func() string {
+		a.titleRev.Get()
+		if current, ok := a.tabByKey(tab.key); ok && current.title != "" {
+			return current.title
+		}
+		if tab.title != "" {
+			return tab.title
+		}
+		return tab.key
+	}
+}
+
+func (a *app) reactivePaneTitle(tab tabItem, key string) func() string {
+	return func() string {
+		a.titleRev.Get()
+		current := tab
+		if found, ok := a.tabByKey(tab.key); ok {
+			current = found
+		}
+		return a.sessionPaneDisplayTitle(current, key)
+	}
+}
+
 func (a *app) terminalBody() {
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(s.Palette.Background)).Children(func() {
 		ui.Show(func() bool { return a.searchOpen.Get() && a.searchKey != "" }, func() { a.findBar() })
-		ui.Dynamic(func() {
-			a.filePanelOpenRev.Get()
-			a.tabIdx.Get()
-			tab, ok := a.currentTabReactive()
+		ui.DynamicOn(a.terminalBodyKey, func(terminalBodyViewKey) {
+			tab, ok := a.currentTab()
 			if !ok {
 				a.terminalContent()
 				return
@@ -2678,10 +2939,9 @@ func (a *app) terminalBody() {
 }
 
 func (a *app) terminalContent() {
-	ui.Dynamic(func() {
-		a.rev.Get()
-		tabs := a.tabs.Get()
-		i := a.tabIdx.Get()
+	ui.DynamicOn(a.terminalContentKey, func(terminalContentViewKey) {
+		tabs := a.tabs.Peek()
+		i := a.tabIdx.Peek()
 		if i < 0 || i >= len(tabs) {
 			a.emptyState()
 			return
@@ -2702,6 +2962,8 @@ func (a *app) terminalContent() {
 }
 
 func (a *app) paneView(tab tabItem, key string, split bool) {
+	tabTitle := a.reactiveTabTitle(tab)
+	paneTitle := a.reactivePaneTitle(tab, key)
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		s.Background(s.Palette.Background))).Children(func() {
 		if split {
@@ -2728,10 +2990,6 @@ func (a *app) paneView(tab tabItem, key string, split bool) {
 			textColor := s.Palette.TextMuted
 			if active {
 				textColor = s.Palette.Text
-			}
-			paneTitle := tab.title
-			if custom := a.paneTitles[key]; custom != "" {
-				paneTitle = custom
 			}
 			ui.Row().Style(listRowStyle(s.Of(s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Gap(6),
 				s.Direction(s.Horizontal), s.Align(s.Center), s.NoShrink(true), s.Background(s.Palette.Surface),
@@ -2763,11 +3021,11 @@ func (a *app) paneView(tab tabItem, key string, split bool) {
 			}
 			state := a.tabState(key)
 			if state.status == "connecting" {
-				a.connectingState(tab.title, key)
+				a.connectingState(tabTitle, key)
 				return
 			}
 			if state.status == "failed" || state.status == "disconnected" {
-				a.errorState(tab.title, state.err, key)
+				a.errorState(tabTitle, state.err, key)
 				return
 			}
 			a.emptyState()
@@ -2813,10 +3071,10 @@ func (a *app) findBar() {
 	})
 }
 
-func (a *app) connectingState(name, key string) {
+func (a *app) connectingState(name func() string, key string) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
 		ui.Icon(iconServer).Style(s.Width(34), s.Height(34), s.TextColor(s.Palette.Warning))
-		ui.Text(uiT257 + name).Style(s.Of(s.FontSize(15), s.FontWeight(s.Medium)))
+		ui.Text(func() string { return uiT257 + name() }).Style(s.Of(s.FontSize(15), s.FontWeight(s.Medium)))
 		ui.Text(uiT174).Style(muted12)
 		a.outlineButton(uiT100, func() {
 			a.cancelAttempt(key)
@@ -2825,18 +3083,24 @@ func (a *app) connectingState(name, key string) {
 	})
 }
 
-func (a *app) errorState(name, message, key string) {
+func (a *app) errorState(name func() string, message, key string) {
 	if message == "" {
 		message = uiT375
 	}
-	heading := name + uiT002
 	tabKey, _ := pane.Parse(key)
+	local := false
 	if tab, ok := a.tabByKey(tabKey); ok && tab.local {
-		heading = name
+		local = true
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 		ui.Icon(iconServer).Style(s.Width(34), s.Height(34), s.TextColor(s.Palette.Danger))
-		ui.Text(heading).Style(s.Of(s.FontSize(20), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text)))
+		ui.Text(func() string {
+			heading := name()
+			if !local {
+				heading += uiT002
+			}
+			return heading
+		}).Style(s.Of(s.FontSize(20), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text)))
 		ui.Text(message).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.Danger), s.MaxWidth(420)))
 		ui.PrimaryButton(uiT389).OnClick(func() {
 			a.setTabStatus(key, "", "")

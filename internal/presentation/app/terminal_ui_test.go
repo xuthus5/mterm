@@ -215,7 +215,7 @@ func TestTerminalOSC7ReportsWorkingDirectory(t *testing.T) {
 	term, err := terminal.New(terminal.Options{
 		Conn:          newInputRecorder(),
 		NoExitMessage: true,
-		OnPwd: func(dir string) {
+		OnDirChange: func(dir string) {
 			select {
 			case reported <- dir:
 			default:
@@ -233,7 +233,7 @@ func TestTerminalOSC7ReportsWorkingDirectory(t *testing.T) {
 			t.Fatalf("reported directory = %q, want /srv/my app", got)
 		}
 	default:
-		t.Fatal("OSC 7 did not invoke OnPwd")
+		t.Fatal("OSC 7 did not invoke OnDirChange")
 	}
 	if got := term.Dir(); got != "/srv/my app" {
 		t.Fatalf("terminal directory = %q, want /srv/my app", got)

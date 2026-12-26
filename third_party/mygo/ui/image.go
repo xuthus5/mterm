@@ -45,11 +45,15 @@ type Bitmap struct {
 	chroma   []byte
 	// remake makes the pixels again after ReleasePixels: it decodes again
 	// the data DecodeBitmap decoded, or converts again the image a bitmap
-	// NewBitmap made was made of, once ReleasePixels took it (source). It
+	// NewBitmap made was made of, once ReleasePixels took it (source), or
+	// calls the restore of ReleasePixelsWith. It
 	// is nil for canvases' bitmaps and ones Update changed, which keep
 	// their pixels. A function, so that apps that decode no bitmap do not
 	// link decoding.
 	remake func() (*scene.Image, error)
+	// kept says Update or a frame of video gave the bitmap a picture of
+	// its own, whose pixels it keeps: ReleasePixelsWith leaves them.
+	kept bool
 	// source returns the image NewBitmap converted while the app keeps
 	// it, and nil once it no longer does: a weak reference, which keeps
 	// nothing, for ReleasePixels to convert it again from. nil for an
@@ -458,10 +462,8 @@ func (st *imageState) resize(src ImageSource) {
 // view has Bitmap.Update paint the image again, while it shows src.
 func (st *imageState) view(src ImageSource) {
 	if b, ok := src.(*Bitmap); ok && b != nil {
-		for _, v := range b.views {
-			if v == st.el {
-				return
-			}
+		if slices.Contains(b.views, st.el) {
+			return
 		}
 		b.views = append(b.views, st.el)
 	}
@@ -475,12 +477,23 @@ func (st *imageState) unview(src ImageSource) {
 	}
 }
 
+// displaySize fits video with non-square pixels without changing the
+// source rectangle in the decoded image.
+func (b *Bitmap) displaySize() [2]float32 {
+	if b.img != nil && b.img.Surface != nil {
+		if d := b.img.Surface.DisplaySize; d[0] > 0 && d[1] > 0 {
+			return d
+		}
+	}
+	return [2]float32{float32(b.w), float32(b.h)}
+}
+
 // sizeOf returns the size of src, none for nil.
 func sizeOf(src ImageSource) [2]float32 {
 	switch s := src.(type) {
 	case *Bitmap:
 		if s != nil {
-			return [2]float32{float32(s.w), float32(s.h)}
+			return s.displaySize()
 		}
 	case *SVG:
 		if s != nil {
@@ -703,12 +716,13 @@ func (p *Painter) Image(src ImageSource, box Rect, fit Fit) {
 			return
 		}
 		iw, ih := float32(s.w), float32(s.h)
-		dst := p.fitted(box, iw, ih, fit)
+		size := s.displaySize()
+		dst := p.fitted(box, size[0], size[1], fit)
 		img, pixelated := s.img, s.pixelated
 		if d := p.snap(dst); d.W > 0 && d.H > 0 {
 			// Far smaller than its pixels, a level of it, as smooth; any
 			// smaller than its pixels, smooth, not pixelated.
-			shrink := min(iw/d.W, ih/d.H)
+			shrink := p.shrink(iw, ih, dst)
 			if shrink > 1 {
 				pixelated = false
 			}
@@ -737,6 +751,13 @@ func (p *Painter) Image(src ImageSource, box Rect, fit Fit) {
 		img := p.e.picture(s, pictureKey{doc: s.doc, w: w, h: h, dark: s.darkIn(p.e.theme.Dark), stretch: fit == FillBox, current: current}, p.at)
 		p.image(img, box, dst, float32(w), float32(h), false)
 	}
+}
+
+// shrink returns how many times smaller than its w×h pixels a picture shows
+// at dst: by dst's size alone, whose snapped one is a pixel more or less as
+// it moves, without what float32's rounding leaves 4 times short of 4.
+func (p *Painter) shrink(w, h float32, dst Rect) float32 {
+	return round(min(w/(dst.W*p.scale), h/(dst.H*p.scale))*1024) / 1024
 }
 
 // image paints img, iw×ih in its pixels, at dst, clipped to box.
@@ -881,7 +902,7 @@ func (p *Painter) Icon(s *SVG, r Rect, c style.Color) {
 	}
 	start := int32(len(p.s.Glyphs))
 	c = c.Alpha(p.opacity)
-	p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{X: d.X, Y: d.Y, W: float32(gi.W), H: float32(gi.H), U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c)})
+	p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{X: d.X, Y: d.Y, W: float32(gi.W), H: float32(gi.H), U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c), Shape: true})
 	p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpGlyphs, Start: start, End: start + 1, Transform: p.xf})
 }
 
@@ -908,7 +929,7 @@ func (p *Painter) ImageRegion(b *Bitmap, src, dst Rect, opts ...ImageOptions) {
 	// Far smaller than its pixels, a level of the bitmap, as smooth.
 	img, pixelated := b.img, b.pixelated
 	sr := scene.Rect{X: src.X, Y: src.Y, W: src.W, H: src.H}
-	if shrink := min(src.W/d.W, src.H/d.H); shrink > 1 {
+	if shrink := p.shrink(src.W, src.H, dst); shrink > 1 {
 		pixelated = false
 		if shrink >= 2 {
 			img = b.smaller(shrink)

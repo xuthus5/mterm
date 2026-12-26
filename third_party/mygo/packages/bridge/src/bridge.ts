@@ -3,9 +3,9 @@
 import { contextTarget } from "./context-menu";
 import { find, stopFind } from "./find";
 import { type FitLimits, fitContent } from "./fit-content";
-import { fetchTransport, ipcURL } from "./ipc";
 import { createRuntime } from "./runtime";
 import { watchThemeColor } from "./theme-color";
+import { BROWSER_TRANSPORT, type Transport, transport } from "./transport";
 import type { BridgeConfig, ThemePreferences } from "./types";
 import { markWindowActive } from "./window-active";
 
@@ -27,15 +27,24 @@ let rootStyle: HTMLStyleElement | null = null;
   const w = window as any;
   if (w.__mygo) return;
 
-  const raw = transport(w);
+  const endpoint = __MYGO_CONFIG__.endpoint;
+  // A browser tab of `mygo dev` posts over HTTP (browser-tab.ts).
+  const raw: Transport | null = endpoint
+    ? (w[BROWSER_TRANSPORT]?.(endpoint, __MYGO_CONFIG__.secret) ?? null)
+    : transport(w, __MYGO_CONFIG__.ipc);
   if (!raw) return;
   // Only this closure knows the secret: the handler is also reachable from
   // iframes, whose messages Go must ignore.
   const post = (m: string, urgent?: boolean) => raw.post(__MYGO_CONFIG__.secret + m, urgent);
 
   const { runtime, internal, restored } = createRuntime(__MYGO_CONFIG__, post);
-  Object.defineProperty(w, "mygo", { value: runtime, enumerable: true });
-  Object.defineProperty(w, "__mygo", { value: Object.freeze({ ...internal, find, stopFind }) });
+  // Give mygo-runtime a stable reference even when the page owns window.mygo.
+  Object.defineProperty(w, "__mygo", { value: Object.freeze({ ...internal, find, stopFind, runtime }) });
+  const name = __MYGO_CONFIG__.runtimeName;
+  const descriptor = { value: runtime, enumerable: true };
+  if (!name || name in w || !Reflect.defineProperty(w, name, descriptor)) {
+    Object.defineProperty(w, "mygo", descriptor);
+  }
 
   // A window with a hidden title bar tells its pages the room its window
   // controls take, from document start on: CSS variables on :root.
@@ -149,13 +158,18 @@ let rootStyle: HTMLStyleElement | null = null;
   let inPage = false; // a drag started in this page: none of our business
   w.addEventListener("dragstart", () => (inPage = true), true);
   w.addEventListener("dragend", () => (inPage = false), true);
-  const external = (e: DragEvent) =>
-    !inPage && !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+  const types = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []);
+  // WebKitGTK since 2.50.3 hides the files dragged from pages, "Files" and
+  // all (https://bugs.webkit.org/show_bug.cgi?id=323277): a URI list is
+  // left, without the plain text that links come with.
+  const hidden = (e: DragEvent) =>
+    __MYGO_CONFIG__.platform === "linux" && types(e).includes("text/uri-list") && !types(e).includes("text/plain");
+  const external = (e: DragEvent) => !inPage && (types(e).includes("Files") || hidden(e));
   w.addEventListener(
     "drop",
     (e: DragEvent) => {
       const files = e.dataTransfer?.files;
-      if (inPage || !files?.length) return;
+      if (inPage || !files || !(files.length || hidden(e))) return;
       const m = __MYGO_CONFIG__.secret + JSON.stringify({ t: "drop", x: Math.round(e.clientX), y: Math.round(e.clientY) });
       try {
         raw.postWithFiles ? raw.postWithFiles(m, files) : raw.post(m, true);
@@ -267,35 +281,4 @@ function setRootStyle(css: string): void {
   };
   if (document.documentElement) attach();
   else document.addEventListener("DOMContentLoaded", attach, { once: true });
-}
-
-interface Transport {
-  /** Posts a message; an urgent one may overtake those waiting (ipc.ts). */
-  post(message: string, urgent?: boolean): void;
-  /** Posts File objects along with a message (WebView2). */
-  postWithFiles?(message: string, files: FileList): void;
-  /** The page is left, or shows again from the back-forward cache. */
-  hide?(): void;
-  show?(): void;
-}
-
-function transport(w: any): Transport | null {
-  const handler = w.webkit?.messageHandlers?.mygo;
-  if (handler) {
-    const post = (m: string) => handler.postMessage(m);
-    const ipc = __MYGO_CONFIG__.ipc;
-    const url = ipc && typeof fetch === "function" ? ipcURL(ipc, w.location) : null;
-    return url ? fetchTransport(url, post) : { post };
-  }
-  // Android's web view: the host's JavaScript interface.
-  const android = w.mygoAndroid;
-  if (android) return { post: (m) => android.postMessage(m) };
-  const webview = w.chrome?.webview;
-  if (!webview) return null;
-  return {
-    post: (m) => webview.postMessage(m),
-    postWithFiles: webview.postMessageWithAdditionalObjects
-      ? (m, files) => webview.postMessageWithAdditionalObjects(m, files)
-      : undefined,
-  };
 }

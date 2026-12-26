@@ -52,7 +52,14 @@ func (el Element) IgnoreInput[V BoolValue](v V) Element {
 			if on && e.focused != 0 && e.within(e.focused, id) {
 				e.setFocus(0, false)
 			}
-			e.rehover()
+			if e.n(id).laid {
+				e.rehover()
+			} else {
+				// One made ignoring input is under the pointer only once
+				// it laid out: mounting it is no hit test of its own
+				// (#3302); the frame rehovers once for them all.
+				e.moved++
+			}
 		})
 	}
 	return el
@@ -118,10 +125,11 @@ func (el Element) AccessDisabled[V BoolValue](v V) Element {
 	return el
 }
 
-// Lang sets the language of the texts of the element and of those inside
-// it, as a BCP 47 tag, as HTML's lang attribute does: the system's text
-// stack draws the glyphs of that language, as the Han characters Chinese
-// and Japanese draw apart, and falls back to its fonts. Text is in the
+// Lang sets the language of the texts of the element, of those inside it
+// and of the popovers, menus, tooltips and dialogs opened from there, as
+// a BCP 47 tag, as HTML's lang attribute does: the system's text stack
+// draws the glyphs of that language, as the Han characters Chinese and
+// Japanese draw apart, and falls back to its fonts. Text is in the
 // language the app shows (mygo.App.Locale) unless told otherwise: a
 // Japanese quote in a Chinese app,
 //
@@ -138,11 +146,30 @@ func (el Element) Lang[V StringValue](v V) Element {
 				return
 			}
 			e.x(id).lang = tag
+			e.langs = true
 			e.bumpTextStyle()
 			e.markTree(id, dirtyText|dirtyLayout|dirtyPaint)
+			e.themedLayers(id, func(root nodeID) { e.markTree(root, dirtyText|dirtyLayout|dirtyPaint) })
 		})
 	}
 	return el
+}
+
+// openerLang returns the language around the element that opened the
+// layer id is in, directly or through the layers it was opened from, ""
+// for none.
+func (e *engine) openerLang(id nodeID) string {
+	for range 64 { // against layers opened from one another in a cycle
+		if id = e.openedFrom(e.topOf(id)); id == 0 {
+			break
+		}
+		for p := id; p != 0; p = e.n(p).parent {
+			if x := e.ext[p]; x != nil && x.lang != "" {
+				return x.lang
+			}
+		}
+	}
+	return ""
 }
 
 // Controls tells assistive technology that the element controls the
@@ -153,10 +180,8 @@ func (el Element) Lang[V StringValue](v V) Element {
 func (el Element) Controls(target Element) Element {
 	if id := el.node(); id != 0 && target.node() != 0 {
 		x := el.c.e.x(id)
-		for _, t := range x.controls {
-			if t == target {
-				return el
-			}
+		if slices.Contains(x.controls, target) {
+			return el
 		}
 		x.controls = append(x.controls, target)
 		el.c.e.mark(id, dirtyAccess)

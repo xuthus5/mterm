@@ -222,7 +222,7 @@ func (a *app) captureAIAssistantSelection(key string, state *aiAssistantState) {
 		state.notice.Set(uiT993)
 		return
 	}
-	text, ok := term.SelectionText()
+	text, ok := terminalSelectionText(term)
 	if !ok || strings.TrimSpace(text) == "" {
 		state.notice.Set(uiT987)
 		return

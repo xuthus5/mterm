@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 )
@@ -28,8 +29,9 @@ type Tester struct {
 	now  time.Time
 	from int
 	// writesFrom is the first of ownedWrites that are this Tester's,
-	// staticFrom of staticEffects, and storeFrom of storeWrites.
-	writesFrom, staticFrom, storeFrom int
+	// staticFrom of staticEffects, storeFrom of storeWrites, and
+	// disposedFrom of disposedMemos.
+	writesFrom, staticFrom, storeFrom, disposedFrom int
 	// held are the modifier keys held for the pointer's events
 	// (HoldModifiers).
 	held Modifiers
@@ -43,6 +45,8 @@ type Tester struct {
 
 // testHost is a Tester's window.
 type testHost struct {
+	// remakes counts what the view's Dynamics make anew (Remakes).
+	remakes *remakeLog
 	// text is the window's text system, set before it starts, or one of
 	// the Testers' (useTesterText).
 	text   *text.System
@@ -212,8 +216,15 @@ func watchGraph() {
 	reactive.UntrackedRead = reportUntracked
 	reactive.WriteInOwnedScope = reportOwnedWrite
 	reactive.StoreWrittenOutside = reportStoreWrite
+	if reactive.DisposedMemoDiagnostics {
+		reactive.DisposedRead = reportDisposedRead
+		reactive.DisposedDepended = reportDisposedDepended
+	}
 	reportStatic = reportStaticEffect
 }
+
+// treeHook sets uihook.Tree once.
+var treeHook sync.Once
 
 // NewTester makes view in a window of width×height DIPs, and lays out and
 // paints its first frame.
@@ -230,8 +241,13 @@ func newTesterWith(setup func(h *testHost), view func(), width, height float32) 
 // o are the window's settings from the first frame (NewTesterWith).
 func newTester(setup func(h *testHost), view func(), width, height float32, o TesterOptions) *Tester {
 	watchGraph()
+	treeHook.Do(func() {
+		// The module's own tests read the nodes the backends get.
+		uihook.Tree = func(t any) *platform.AccessTree { return t.(*Tester).accessTree() }
+	})
 	// The language of the Tester before, which the app's catalogs said.
 	i18nlink.TesterLocale.Store(nil)
+	lastLanguage = ""
 	h := &testHost{native: true}
 	if setup != nil {
 		setup(h)
@@ -244,11 +260,23 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 		// tests before drew (testerTexts).
 		useTesterText(e)
 	}
+	if o.FontRendering != (FontRendering{}) {
+		r := o.FontRendering
+		e.text.SetFontRendering(r.Antialias, r.Hinting, r.Subpixels, r.HintMetrics)
+	}
 	if h.fingers {
 		e.enableTouch()
 	}
 	e.setSize(width, height, e.scale)
+	if inspectorBuilt {
+		h.remakes = newRemakeLog(e)
+		h.remakes.record = true
+	}
 	t := &Tester{e: e, h: h, now: time.Unix(1_000_000, 0), from: len(untrackedReads), writesFrom: len(ownedWrites), staticFrom: len(staticEffects), storeFrom: len(storeWrites)}
+	if reactive.DisposedMemoDiagnostics {
+		t.disposedFrom = len(disposedMemos)
+		disposedFrom = t.disposedFrom
+	}
 	if !o.Now.IsZero() {
 		t.now = o.Now
 	}
@@ -257,6 +285,7 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 		e.setPreferences(o.Preferences)
 	}
 	if o.Dark {
+		e.systemDark, e.systemDarkSet = true, true
 		e.setTheme(darkTheme)
 	}
 	if o.ReduceMotion {
@@ -353,6 +382,34 @@ func (t *Tester) StoreWrites() []string { return storeWrites[t.storeFrom:] }
 // (if !dragging { return }; x := pos.Get()).
 func (t *Tester) StaticEffects() []string { return staticEffects[t.staticFrom:] }
 
+// Remakes returns what the Dynamics and DynamicOns of the view made since
+// the Tester was made, in order: one Remake for each that ran, each frame
+// that laid out what it made, with where it was called, why it ran, and
+// the nodes made (with a list's rows, mounted as the frame lays out),
+// those of what showed that went at once and those that play their Exit.
+// A remake throws away what showed, its state and sizes with it; one
+// that happens where nothing changed, as for a key equal by identity
+// alone (RemakeSameKey), is what a test budgets:
+//
+//	n := len(tt.Remakes())
+//	settle()
+//	tt.Frame()
+//	for _, r := range tt.Remakes()[n:] {
+//		if r.Remade() {
+//			t.Errorf("%s made %d nodes anew (%s)", r.At, r.Made, r.Cause)
+//		}
+//	}
+//
+// Builds without the inspector (mygo_noinspector) count none: it returns
+// nil.
+func (t *Tester) Remakes() []Remake {
+	l := t.h.remakes
+	if l == nil {
+		return nil
+	}
+	return l.runs[:len(l.runs):len(l.runs)]
+}
+
 // Frame runs what was posted, moves the clock on by 16 ms, runs the
 // timers due by then, and lays out and paints a frame. Every step of a
 // Tester that sends input or changes the window (Click, MoveTo, Press,
@@ -402,6 +459,14 @@ func (t *Tester) Advance(d time.Duration) {
 	t.now = end
 	t.Frame()
 }
+
+// Now returns the Tester's clock: the time Context.Now gives the view
+// and its handlers, and timers (Context.After) run by, which only the
+// Tester's steps move. It starts at TesterOptions.Now, by default
+// time.Unix(1_000_000, 0), decades away from time.Now: a test that hands
+// code a time hands it tt.Now(), never time.Now(), whose difference with
+// the Tester's would be decades.
+func (t *Tester) Now() time.Time { return t.now }
 
 // due returns when the next frame is due: the next refresh if one was
 // asked for, else the first timer's time.
@@ -465,7 +530,8 @@ func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
 		if n.flags&(flagHidden|flagExiting) != 0 && !e.runShown(id) {
 			return false
 		}
-		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s {
+		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s ||
+			n.kind == kindRun && x != nil && x.run != nil && x.run.spans && runSpansMatch(x.run.list, s) {
 			if fn(id) {
 				return true
 			}
@@ -484,6 +550,19 @@ func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
 		}
 	}
 	walk(e.root)
+}
+
+func runSpansMatch(spans []Span, want string) bool {
+	if len(spans) == 0 {
+		return want == ""
+	}
+	for _, sp := range spans {
+		if !strings.HasPrefix(want, sp.Text) {
+			return false
+		}
+		want = want[len(sp.Text):]
+	}
+	return want == ""
 }
 
 // Find returns the box of the element labeled or showing s, in the
@@ -694,10 +773,11 @@ func (t *Tester) HoldModifiers(mods Modifiers) {
 
 // Drag presses at from, moves to to and releases there.
 func (t *Tester) Drag(from, to Point) {
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(from.X), Y: float64(from.Y)})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(from.X), Y: float64(from.Y), Clicks: 1})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(to.X), Y: float64(to.Y)})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(to.X), Y: float64(to.Y)})
+	m := platform.Modifiers(t.held)
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(from.X), Y: float64(from.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(from.X), Y: float64(from.Y), Clicks: 1, Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(to.X), Y: float64(to.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(to.X), Y: float64(to.Y), Mods: m})
 	t.Frame()
 }
 
@@ -709,6 +789,19 @@ func (t *Tester) Scroll(p Point, dx, dy float32) {
 		t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: platform.Modifiers(t.held)})
 	}
 	t.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: float64(p.X), Y: float64(p.Y), DX: float64(dx), DY: float64(dy), Precise: true, Mods: platform.Modifiers(t.held)})
+	t.Frame()
+}
+
+// SendScroll scrolls at p as the platform tells ev: by ev.DX and ev.DY,
+// with its Precise, Momentum, Phase and Mods (its X and Y are p's), the
+// pointer moved there first. A test plays a touchpad's gesture with it,
+// ScrollBegan to ScrollEnded, and the momentum after.
+func (t *Tester) SendScroll(p Point, ev ScrollEvent) {
+	if e := t.e; !e.pointerIn || e.pointer != p {
+		t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: platform.Modifiers(ev.Mods)})
+	}
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: float64(p.X), Y: float64(p.Y), DX: float64(ev.DX), DY: float64(ev.DY),
+		Precise: ev.Precise, Momentum: ev.Momentum, Phase: platform.ScrollPhase(ev.Phase), Mods: platform.Modifiers(ev.Mods)})
 	t.Frame()
 }
 
@@ -781,9 +874,10 @@ func (t *Tester) RightClick(s string) error {
 
 // RightClickAt presses and releases the secondary button at p.
 func (t *Tester) RightClickAt(p Point) {
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y)})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Button: 1, Clicks: 1})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Button: 1})
+	m := platform.Modifiers(t.held)
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Button: 1, Clicks: 1, Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Button: 1, Mods: m})
 	t.Frame()
 }
 
@@ -888,13 +982,18 @@ func (t *Tester) CloseMenu() {
 // t.Cleanup(tt.Close), to free it at once, where the view holds on to
 // something that lives on, as a signal of the app's. The Tester is not
 // used after.
-func (t *Tester) Close() { t.e.close() }
+func (t *Tester) Close() {
+	t.e.close()
+	t.h.last = nil
+	t.h.damage = nil
+}
 
 // Texts returns the texts the window shows and the labels of its
 // elements (Element.Label), in tree order, an element's label before
 // what it shows. A label naming an element by what it shows, as a
-// button's, is its text alone, and a text input's placeholder is none
-// of them.
+// button's, is its text alone. What a text input or text area holds,
+// typed or set, is one text (a password's as its bullets), and its
+// placeholder is none of them.
 func (t *Tester) Texts() []string {
 	var out []string
 	e := t.e
@@ -904,8 +1003,15 @@ func (t *Tester) Texts() []string {
 		if n.flags&(flagHidden|flagExiting) != 0 {
 			return
 		}
-		if x := e.ext[id]; x != nil && x.label != "" && !t.labelShown(id, x) {
-			out = append(out, x.label)
+		if x := e.ext[id]; x != nil {
+			if x.label != "" && !t.labelShown(id, x) {
+				out = append(out, x.label)
+			}
+			if ed, ok := x.widget.(*textEdit); ok {
+				if s := ed.shown(); s != "" {
+					out = append(out, s)
+				}
+			}
 		}
 		if n.kind == kindText {
 			out = append(out, e.texts[id])
@@ -973,8 +1079,9 @@ func (t *Tester) Checked(s string) bool {
 	return id != 0 && t.e.n(id).state&stateChecked != 0
 }
 
-// Access returns what assistive technology reads of the window.
-func (t *Tester) Access() *platform.AccessTree { return t.e.windowAccess(t.e.accessTree()) }
+// accessTree returns what assistive technology reads of the window, as
+// the backends get it: Tester.AccessAll is what tests outside ui read.
+func (t *Tester) accessTree() *platform.AccessTree { return t.e.windowAccess(t.e.accessTree()) }
 
 // UseScreenReader has the window read by a screen reader from now on, as
 // a window is once assistive technology asks for its tree: the frames
@@ -1023,7 +1130,10 @@ func (t *Tester) SetZoom(z float32) {
 	t.Frame()
 }
 
-// Image renders the last frame on the CPU, as the GPU's renderers draw it.
+// Image renders the last frame on the CPU, as the GPU's renderers draw it,
+// over the pages of the TestWebViews it shows (TestWebView.Page) as the
+// window shows pages under its content. The page of any other web view is
+// not in it: its element's hole shows what is behind the window.
 func (t *Tester) Image() *image.RGBA {
 	s := t.h.last
 	if s == nil {
@@ -1032,7 +1142,9 @@ func (t *Tester) Image() *image.RGBA {
 	var img raster.Image
 	img.Resize(s.Width, s.Height)
 	raster.Render(&img, s)
-	return &image.RGBA{Pix: img.RGBA(), Stride: 4 * img.W, Rect: image.Rect(0, 0, img.W, img.H)}
+	out := &image.RGBA{Pix: img.RGBA(), Stride: 4 * img.W, Rect: image.Rect(0, 0, img.W, img.H)}
+	t.drawPages(out, s)
+	return out
 }
 
 // SetFocused gives the window the keyboard or takes it away, as when the

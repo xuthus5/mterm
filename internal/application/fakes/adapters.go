@@ -363,7 +363,6 @@ type Terminal struct {
 	SnapshotValue  []byte
 	Fed            []byte
 	FeedCalls      int
-	Copied         bool
 	Selection      string
 	SelectionCalls int
 	Pasted         string
@@ -428,12 +427,6 @@ func (t *Terminal) FeedResult() (int, []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.FeedCalls, append([]byte(nil), t.Fed...)
-}
-func (t *Terminal) CopySelection() bool {
-	t.mu.Lock()
-	t.Copied = true
-	t.mu.Unlock()
-	return true
 }
 func (t *Terminal) SelectionText() (string, bool) {
 	t.mu.Lock()

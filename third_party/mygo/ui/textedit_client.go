@@ -199,7 +199,8 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 	selected.Start, selected.End = min(selected.Start, n), min(selected.End, n)
 	selected.Start = UTF16Len(s[:UTF16ByteOffset(s, selected.Start)])
 	selected.End = UTF16Len(s[:UTF16ByteOffset(s, selected.End)])
-	ed.composing, ed.composeSel = s, selected
+	ed.setComposing(s)
+	ed.composeSel = selected
 	ed.composeAt = utf8.RuneCountInString(s[:UTF16ByteOffset(s, selected.End)])
 	ed.goal = false
 	ed.changed()
@@ -216,8 +217,13 @@ func (ed *textEdit) UnmarkText() {
 }
 
 // SetTextSelection moves the selection, as an on-screen keyboard's cursor
-// does.
+// does. The selection it has already keeps what is composed, as Android's
+// setSelection keeps the composing span: a keyboard that sets it between
+// the results of voice input replaces them rather than following them.
 func (ed *textEdit) SetTextSelection(r TextInputRange) {
+	if ed.composing != "" && platform.NormalizeTextRange(r) == ed.Selection().Range {
+		return
+	}
 	ed.commitComposition()
 	ed.tx = false
 	r = platform.NormalizeTextRange(r)

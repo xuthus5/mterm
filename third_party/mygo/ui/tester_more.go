@@ -7,6 +7,27 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+// FontRendering is how text is rasterized and laid out where the system's
+// text stack does not know the desktop's settings (Pango on Linux), as a
+// window takes them from the desktop. The zero value is GTK 4's automatic
+// rendering (grayscale antialiasing, slight hinting, unhinted metrics);
+// other engines ignore it.
+type FontRendering struct {
+	// Antialias is "none", "gray" or "subpixel"; "" leaves it to the
+	// default.
+	Antialias string
+	// Hinting is "none", "slight", "medium" or "full"; "" leaves it to
+	// the default.
+	Hinting string
+	// Subpixels is the order of the screen's subpixels: "rgb", "bgr",
+	// "vrgb" or "vbgr"; "" leaves it to the default.
+	Subpixels string
+	// HintMetrics fits font metrics to whole pixels and puts glyphs on
+	// whole pixels, as GTK 4's manual font rendering with
+	// gtk-hint-font-metrics does (and GTK 3 did).
+	HintMetrics bool
+}
+
 // TesterOptions are the window's settings a Tester starts with, from the
 // first frame (NewTesterWith).
 type TesterOptions struct {
@@ -18,11 +39,20 @@ type TesterOptions struct {
 	// ReduceMotion starts with the desktop asking for less motion
 	// (SetReduceMotion), as Preferences.ReduceMotion does: either asks.
 	ReduceMotion bool
-	// Now is the time the Tester's clock starts at, which only Advance
-	// moves: the same in every run, so that a drawing that reads the time
-	// (Painter.Now, Context.Now) draws the same pixels. The zero time
-	// starts it where NewTester does.
+	// Now is the time the Tester's clock starts at: the same in every
+	// run, so that a drawing that reads the time (Painter.Now,
+	// Context.Now) draws the same pixels. The zero time starts it where
+	// NewTester does. The clock moves only with the Tester's frames, never
+	// with the wall clock: each Frame moves it on by 16 ms, and with it
+	// every step that ends with one (Click, Key, Type, MoveTo, Resize,
+	// SetDark…), whose handler runs at the time before its frame;
+	// Advance(d) moves it on by d and one frame more. The first frame
+	// (NewTester, NewTesterWith) moves it on by 16 ms as well.
 	Now time.Time
+	// FontRendering sets how text is rasterized and laid out on Linux
+	// (Pango), as a window takes those settings from the desktop, before
+	// the first frame. The zero value leaves GTK 4's automatic rendering.
+	FontRendering FontRendering
 }
 
 // NewTesterWith makes view in a window of width×height DIPs, as NewTester

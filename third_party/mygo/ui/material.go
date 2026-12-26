@@ -19,6 +19,12 @@ type Preferences struct {
 	// HighContrast asks for more contrast: the default themes then draw
 	// borders and secondary text stronger, and the focus ring opaque.
 	HighContrast bool
+	// AlwaysShowScrollbars reports that the desktop prefers scroll bars to
+	// stay visible rather than hide until scrolling: macOS's "Show scroll
+	// bars: Always" (or an external mouse under "Automatically based on
+	// mouse or trackpad"), Windows's "Always show scrollbars", and Linux's
+	// gtk-overlay-scrolling or GNOME's overlay-scrolling turned off.
+	AlwaysShowScrollbars bool
 	// Accent is the accent color the user chose, which the default themes
 	// take (Theme.WithAccent); unset where the desktop has none.
 	Accent style.Color
@@ -147,11 +153,19 @@ func (e *engine) setPreferences(pr Preferences) {
 	}
 	if pr != e.prefs {
 		e.prefs = pr
+		if pr.AlwaysShowScrollbars && len(e.barFlashes) > 0 {
+			e.clearBarFlash(0)
+		}
 		e.markAll(dirtyPaint)
 		e.systemTheme()
 	}
 	if motion && e.reduceChanged != nil {
 		e.reduceChanged()
+	}
+	if motion && !e.reduceMotion && e.loops != nil {
+		// What rested while it asked for less motion and plays for ever
+		// plays again.
+		e.loops.moveAgain()
 	}
 	e.changed(e.prefsSig)
 }
@@ -160,8 +174,18 @@ func (e *engine) setPreferences(pr Preferences) {
 // change of the system's does: the default themes follow them, and the
 // next frame paints with them.
 func (t *Tester) SetPreferences(pr Preferences) {
-	t.e.setPreferences(pr)
-	t.SetDark(t.e.theme.Dark)
+	e := t.e
+	e.setPreferences(pr)
+	switch {
+	case e.systemDarkSet:
+		t.SetDark(e.systemDark)
+	case e.themeSet:
+		// The view shows its own theme, and nothing recorded the
+		// system's appearance, which the view's theme does not say.
+		t.Frame()
+	default:
+		t.SetDark(e.theme.Dark)
+	}
 }
 
 // Material is what Element.Material fills an element with in place of a
@@ -172,6 +196,11 @@ func (t *Tester) SetPreferences(pr Preferences) {
 // A material that keeps state for each element it fills, as glass that
 // grows while pressed, has a method AttachMaterial(el Element) Material,
 // which Element.Material calls, painting the material it returns.
+// To keep that state when the parameters change, the attached material
+// may implement UpdateMaterial(el Element, next Material) bool. Return
+// true after applying next in place, or false to attach next as usual.
+// The element marks its contents for painting on either path. Clearing
+// the material with Material(nil) discards the attached instance.
 type Material interface {
 	// PaintMaterial paints the material over box, rounded by radii (from
 	// the top-left corner clockwise), in DIPs, under the element's border
@@ -182,6 +211,11 @@ type Material interface {
 // materialAttacher is a Material with state for each element.
 type materialAttacher interface {
 	AttachMaterial(el Element) Material
+}
+
+// materialUpdater updates an attached material without losing its state.
+type materialUpdater interface {
+	UpdateMaterial(el Element, next Material) bool
 }
 
 // Material fills the element with m in place of a background, shaped by
@@ -216,6 +250,11 @@ func (el Element) MaterialFunc(fn func() Material) Element {
 }
 
 func (el Element) attach(m Material) Material {
+	if x := el.c.e.ext[el.id]; x != nil && m != nil {
+		if u, ok := x.material.(materialUpdater); ok && u.UpdateMaterial(el, m) {
+			return x.material
+		}
+	}
 	if a, ok := m.(materialAttacher); ok {
 		return a.AttachMaterial(el)
 	}
@@ -253,6 +292,30 @@ func (p *Painter) Pressed() bool {
 		return false
 	}
 	return p.e.pressed != 0 && p.e.within(p.e.pressed, p.id)
+}
+
+// PressedAt reports whether the element, or something inside it, is pressed,
+// and where the pointer pressed it in DIPs from the element's top-left
+// corner. It remains fixed while the pointer moves. The press reaches
+// materials on ancestors of the element that took it.
+func (p *Painter) PressedAt() (Point, bool) {
+	if !p.reads() || p.e.pressed == 0 || !p.e.within(p.e.pressed, p.id) {
+		return Point{}, false
+	}
+	r := p.e.absRect(p.id)
+	at := p.e.unpose(p.id, p.e.pressAt)
+	return Point{X: at.X - r.X, Y: at.Y - r.Y}, true
+}
+
+// PressedBy reports the kind of pointer pressing the element, or what is
+// inside it: PointerTouch for a finger, PointerPen for a pen, and
+// PointerMouse for a mouse or touchpad. Without a press it reports
+// PointerMouse. An element that reads it paints again as the press changes.
+func (p *Painter) PressedBy() PointerType {
+	if !p.reads() || p.e.pressed == 0 || !p.e.within(p.e.pressed, p.id) {
+		return PointerMouse
+	}
+	return p.e.pressBy
 }
 
 // Disabled reports whether the element being painted, or an element it

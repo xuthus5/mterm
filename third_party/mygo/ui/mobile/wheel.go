@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/civil"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -33,12 +34,25 @@ func Wheel(value *ui.Signal[int], items []string) ui.Element {
 			mygo.Haptics.Selection()
 		}
 	}
+	// Screen readers read the item and where it is among them, and step
+	// it with a slider's keys: the one that raises it, Right, or Left
+	// right to left, to the next item.
+	box.Range(0, float64(n-1), func() float64 { return float64(cur()) }).Step(1).
+		Value(func() string { return items[cur()] })
+	rtl := false
+	ui.Effect(func() { rtl = c.Direction() == ui.RightToLeft })
 	box.OnKey(func(k ui.KeyEvent) bool {
 		switch k.Key {
 		case ui.KeyUp:
 			set(ui.Untrack(cur) - 1)
 		case ui.KeyDown:
 			set(ui.Untrack(cur) + 1)
+		case ui.KeyLeft, ui.KeyRight:
+			if (k.Key == ui.KeyRight) != rtl {
+				set(ui.Untrack(cur) + 1)
+			} else {
+				set(ui.Untrack(cur) - 1)
+			}
 		default:
 			return false
 		}
@@ -53,19 +67,27 @@ func Wheel(value *ui.Signal[int], items []string) ui.Element {
 			return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(wheelRow*2),
 				style.Y(-float32(cur())*wheelRow+d.at.Get()), style.Scale(1), ui.Animate(d.transition()))
 		}))
-		d.on(track)
 		d.bounds = func() (float32, float32) {
 			at := float32(ui.Untrack(cur)) * wheelRow
 			return -float32(n-1)*wheelRow + at, at
 		}
 		d.release = func(pos, velocity float32) {
+			if !d.moved {
+				return // a tap, which chooses its item
+			}
 			at := float32(ui.Untrack(cur))*wheelRow - pos - throw(velocity)
 			set(int(at/wheelRow + 0.5))
 		}
 		track.Children(func() {
 			for i, item := range items {
-				ui.Row().Style(style.Direction(style.Horizontal), style.Height(wheelRow), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
-					OnClick(func() { set(i) }).Children(func() {
+				// Each item spins the wheel itself: a mouse's press goes to
+				// the innermost element that takes it alone.
+				row := ui.Row().Style(style.Direction(style.Horizontal), style.Height(wheelRow), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
+				d.on(row).OnClick(func() {
+					if !d.moved {
+						set(i)
+					}
+				}).Children(func() {
 					// Only the items near the choice show their text.
 					ui.Show(func() bool { return abs(float32(cur()-i)) <= 4 }, func() {
 						ui.Text(item).Style(style.Dynamic(func() style.Attr {
@@ -105,7 +127,7 @@ func TimePicker(value *ui.Signal[time.Time]) ui.Element {
 		h, m := hm[0], hm[1]
 		v := value.Peek()
 		if v.Hour() != h || v.Minute() != m {
-			value.Set(time.Date(v.Year(), v.Month(), v.Day(), h, m, v.Second(), v.Nanosecond(), v.Location()))
+			value.Set(civil.Time(v.Year(), v.Month(), v.Day(), h, m, v.Second(), v.Nanosecond(), v.Location()))
 		}
 	})
 	h12 := ui.NewMemo(func() bool { return twelveHours(c) })
@@ -173,9 +195,9 @@ func DatePicker(value *ui.Signal[time.Time]) ui.Element {
 		m, d, y := mdy[0], mdy[1], mdy[2]
 		v := value.Peek()
 		yy, mm := year0+y, time.Month(m+1)
-		dd := min(d+1, time.Date(yy, mm+1, 0, 0, 0, 0, 0, v.Location()).Day())
+		dd := min(d+1, time.Date(yy, mm+1, 0, 0, 0, 0, 0, time.UTC).Day())
 		if v.Year() != yy || v.Month() != mm || v.Day() != dd {
-			value.Set(time.Date(yy, mm, dd, v.Hour(), v.Minute(), v.Second(), v.Nanosecond(), v.Location()))
+			value.Set(civil.Time(yy, mm, dd, v.Hour(), v.Minute(), v.Second(), v.Nanosecond(), v.Location()))
 		}
 	})
 	names := i18n.Months(c.Locale(), i18n.Wide, true)

@@ -66,10 +66,10 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
     /// topInset is how far down the bars and a large title cover the page.
     var topInset: CGFloat? {
         guard let t = titles else { return nil }
-        if titleScrollY <= 0.5 {
-            let cur = t.adjustedContentInset.top
-            if cur > 0 { expandedTopInset = cur }
-        }
+        // Unscrolled, it follows the bars, as when the screen turns and
+        // the status bar goes (to 0); scrolled, it holds, as the title
+        // collapses.
+        if titleScrollY <= 0.5 { expandedTopInset = t.adjustedContentInset.top }
         return expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
     }
 
@@ -79,17 +79,32 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
         if t.contentSize.height < needH || t.contentSize.width != view.bounds.width {
             t.contentSize = CGSize(width: view.bounds.width, height: max(t.contentSize.height, needH))
         }
-        let base = expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
-        if expandedTopInset == 0 && base > 0 { expandedTopInset = base }
+        if expandedTopInset == 0 { expandedTopInset = t.adjustedContentInset.top }
         titleScrollY = CGFloat(y)
-        let target = -base + CGFloat(y)
+        placeTitle(t)
+    }
+
+    /// placeTitle scrolls the title as far as the page is.
+    private func placeTitle(_ t: UIScrollView) {
+        let target = titleScrollY - expandedTopInset
         if abs(t.contentOffset.y - target) >= 0.25 {
             t.contentOffset = CGPoint(x: 0, y: target)
         }
     }
 
     func scrollViewDidChangeAdjustedContentInset(_ s: UIScrollView) {
-        if window.superview === view { window.reportSize() }
+        guard window.superview === view else { return }
+        // When a turn shrinks a large title, UIKit can adjust the scroll
+        // view after layout and leave the window with the old safe area.
+        // Lay out the siblings again so reportSize sees the new bar.
+        if window.safeAreaInsets.top > s.adjustedContentInset.top {
+            view.setNeedsLayout()
+        }
+        window.reportSize()
+        // As a large title grows or collapses, UIKit moves what is in the
+        // scroll view by as much, though the page stays: after a jump to its
+        // top, the title would lie over the first row.
+        if expandedTopInset > 0 { placeTitle(s) }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
@@ -106,6 +121,27 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
             }
         }
         if window.superview === view { window.reportSize() }
+    }
+
+    // While no view is the first responder, as native UI's is only to edit
+    // text, UIKit gives a hardware keyboard's keys to the view controller in
+    // front: they are the window's, as shortcuts are.
+
+    private func keys(_ presses: Set<UIPress>, with e: UIPressesEvent?, down: Bool) -> Set<UIPress> {
+        // Not those that come up from the window's views, which have been
+        // there, or from an alert or a sheet over it.
+        guard let s = window as? SurfaceWindow, !s.passing, presentedViewController == nil else { return presses }
+        return s.keys(presses, with: e, down: down)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
+        let rest = keys(presses, with: e, down: true)
+        if !rest.isEmpty { super.pressesBegan(rest, with: e) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
+        let rest = keys(presses, with: e, down: false)
+        if !rest.isEmpty { super.pressesEnded(rest, with: e) }
     }
 }
 
@@ -137,6 +173,18 @@ final class WindowController: ScreenController {
 final class RouteController: ScreenController {
     let key: String
 
+    func setPreventPop(_ prevent: Bool) {
+        guard prevent != (navigationItem.backAction != nil) else { return }
+        navigationItem.backAction = prevent ? UIAction { [weak self] _ in self?.popAttempted() } : nil
+    }
+
+    /// popAttempted tells Go that the user would leave this screen, shown
+    /// and preventing it.
+    func popAttempted() {
+        guard navigationItem.backAction != nil, navigationController?.topViewController === self else { return }
+        Go.send(Event.stackPopAttempt(id: window.id, key: key))
+    }
+
     init(_ w: HostWindow, key: String, title: String, hideTabs: Bool = false) {
         self.key = key
         super.init(w)
@@ -153,6 +201,29 @@ final class RouteController: ScreenController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
+}
+
+/// A stack of screens, which keeps those that prevent their pop from what
+/// UIKit pops itself: the menu of screens the back button shows when held
+/// goes past its backAction.
+final class StackController: UINavigationController {
+    override func popToViewController(_ vc: UIViewController, animated: Bool) -> [UIViewController]? {
+        if let i = viewControllers.firstIndex(of: vc), prevents(past: i) { return nil }
+        return super.popToViewController(vc, animated: animated)
+    }
+
+    /// prevents reports whether a screen above the i-th prevents its pop,
+    /// and tells the one shown of the attempt.
+    private func prevents(past i: Int) -> Bool {
+        guard viewControllers[(i + 1)...].contains(where: { $0.navigationItem.backAction != nil }) else { return false }
+        (topViewController as? RouteController)?.popAttempted()
+        return true
+    }
+
+    /// leave pops to vc for the app, which no screen prevents.
+    func leave(to vc: UIViewController, animated: Bool) {
+        super.popToViewController(vc, animated: animated)
     }
 }
 
@@ -208,7 +279,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     }
 
     private func stack(_ root: UIViewController) -> UINavigationController {
-        let nav = UINavigationController(rootViewController: root)
+        let nav = StackController(rootViewController: root)
         nav.delegate = self
         nav.navigationBar.prefersLargeTitles = true
         stacks[ObjectIdentifier(nav)] = [(root as? WindowController)?.window.id ?? 0]
@@ -299,12 +370,23 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     }
 
     func pop(_ w: HostWindow, animated: Bool) {
-        guard let c = controllers[w.id], let nav = c.navigationController,
+        guard let c = controllers[w.id], let nav = c.navigationController as? StackController,
               let i = nav.viewControllers.firstIndex(of: c), i > 0 else { return }
-        nav.popToViewController(nav.viewControllers[i - 1], animated: animated)
+        nav.leave(to: nav.viewControllers[i - 1], animated: animated)
+    }
+
+    private func updatePopGestures(_ nav: UINavigationController) {
+        let enabled = nav.viewControllers.count > 1 && nav.topViewController?.navigationItem.backAction == nil
+        nav.interactivePopGestureRecognizer?.isEnabled = enabled
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            nav.interactiveContentPopGestureRecognizer?.isEnabled = enabled
+        }
+        #endif
     }
 
     func navigationController(_ nav: UINavigationController, didShow vc: UIViewController, animated: Bool) {
+        updatePopGestures(nav)
         // Screens of routers the user took off, with the back button or a
         // swipe: the window goes into the screen shown, and its router back.
         for (id, rs) in routes {
@@ -333,9 +415,17 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     /// keys it shows stay; a page deeper is pushed, one less deep popped
     /// back to, and others replace theirs at once. No titles take them away.
     /// hideTabs tells, per screen, that the bar of tabs hides while it shows.
-    func setStack(_ w: HostWindow, titles: [String], keys: [String], hideTabs: [Bool]) {
+    func setStack(_ w: HostWindow, titles: [String], keys: [String], hideTabs: [Bool], preventPop: [Bool]) {
         let wc = controller(w)
-        guard let nav = wc.navigationController, let at = nav.viewControllers.firstIndex(of: wc) else { return }
+        // The first frame can set the root title before show gives the
+        // window a navigation controller. viewWillAppear needs both.
+        guard let nav = wc.navigationController else {
+            wc.routed = !titles.isEmpty
+            wc.navigationItem.title = titles.first ?? wc.title
+            return
+        }
+        guard let at = nav.viewControllers.firstIndex(of: wc) else { return }
+        defer { updatePopGestures(nav) }
         let old = routes[w.id] ?? []
         let base = Array(nav.viewControllers[...at])
         if titles.isEmpty {
@@ -368,17 +458,18 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
             hide = hide || h
             want.append((titles[i], i < keys.count ? keys[i] : "", hide))
         }
-        // A screen's flag stays as it was pushed: UIKit reads it as the
-        // stack moves, as Go does (Route.HideTabs).
+        // HideTabs stays as pushed, but the back action can change in place.
         var common = 0
         while common < old.count, common < want.count, old[common].key == want[common].1 {
             old[common].title = want[common].0
+            old[common].setPreventPop(preventPop[common + 1])
             common += 1
         }
-        if common == old.count, common == want.count { return } // titles alone
+        if common == old.count, common == want.count { return }
         let top: ScreenController = old.last ?? wc
         let fresh = want[common...].map { RouteController(w, key: $0.1, title: $0.0, hideTabs: $0.2) }
         let now = Array(old[..<common]) + fresh
+        for i in common..<now.count { now[i].setPreventPop(preventPop[i + 1]) }
         routes[w.id] = now
         let target: ScreenController = now.last ?? wc
         let animated = nav.view.window != nil && (common == old.count || common == want.count)
@@ -412,10 +503,11 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         vc.setTitleScroll(y)
     }
 
-    /// cover leaves in vc a snapshot of what the window shows, over it.
+    /// cover leaves in vc a snapshot of what the window shows, over it. A
+    /// window that has yet to show vc's page leaves the one there is.
     private func cover(_ vc: ScreenController, _ w: HostWindow) {
-        uncover(vc)
-        guard w.superview === vc.view, !w.isHidden, let s = w.snapshotView(afterScreenUpdates: false) else { return }
+        guard w.superview === vc.view, !w.isHidden, vc.snapshot == nil,
+              let s = w.snapshotView(afterScreenUpdates: false) else { return }
         s.frame = w.frame
         s.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         vc.add(s)
@@ -501,6 +593,12 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         guard let tbc = tabs.removeValue(forKey: id) else { return }
         tabIDs[ObjectIdentifier(tbc)] = nil
         remove(tbc)
+    }
+
+    func tabBarController(_ tbc: UITabBarController, shouldSelect vc: UIViewController) -> Bool {
+        // Tapping the selected tab again would pop its stack to the root.
+        guard vc === tbc.selectedViewController, let nav = vc as? UINavigationController else { return true }
+        return nav.viewControllers.allSatisfy { $0.navigationItem.backAction == nil }
     }
 
     func tabBarController(_ tbc: UITabBarController, didSelect vc: UIViewController) {

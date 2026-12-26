@@ -1181,4 +1181,11 @@ const (
 	uiT1245 = i18n.T1245
 	uiT1246 = i18n.T1246
 	uiT1247 = i18n.T1247
+	uiT1248 = i18n.T1248
+	uiT1249 = i18n.T1249
+	uiT1250 = i18n.T1250
+	uiT1251 = i18n.T1251
+	uiT1252 = i18n.T1252
+	uiT1253 = i18n.T1253
+	uiT1254 = i18n.T1254
 )

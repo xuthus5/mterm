@@ -238,8 +238,6 @@ type Terminal interface {
 	ClearScreen() bool
 	Snapshot() []byte
 	Feed(data []byte)
-	CopySelection() bool
-	SelectionText() (string, bool)
 	Paste(text string)
 	Search(text string)
 	SearchNext()
@@ -257,7 +255,7 @@ type TerminalSpec struct {
 	Settings       model.Settings
 	NoExitMessage  bool
 	OnTitle        func(string)
-	OnPwd          func(string)
+	OnDirChange    func(string)
 	OnExit         func(int)
 	OnFocus        func(bool)
 	OnCopy         func(program bool)

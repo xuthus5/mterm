@@ -23,7 +23,7 @@ func TestShortcutRecorderUpdatesSettingAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyG)
-	if got := sig.Peek().Accelerator(); got != "Ctrl+Alt+g" {
+	if got := sig.Peek().Accelerator(); got != "Ctrl+Alt+G" {
 		t.Fatalf("recorded shortcut = %q", got)
 	}
 	a.settingsForm.shortcuts[keymap.Search].Set(sig.Peek())
@@ -39,7 +39,7 @@ func TestShortcutRecorderUpdatesSettingAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := cfg.Shortcuts[keymap.Search]
-	if got != "Ctrl+Alt+g" {
+	if got != "Ctrl+Alt+G" {
 		t.Fatalf("persisted shortcut = %q", got)
 	}
 }
@@ -60,10 +60,10 @@ func TestSaveSettingsRejectsDuplicateShortcutAndFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := cfg.Shortcuts[keymap.Search]
-	if got != "Ctrl+Shift+f" {
+	if got != "Ctrl+Shift+F" {
 		t.Fatalf("conflicting shortcut = %q, want fallback", got)
 	}
-	if cfg.Shortcuts[keymap.Copy] != "Ctrl+Shift+c" {
+	if cfg.Shortcuts[keymap.Copy] != "Ctrl+Shift+C" {
 		t.Fatalf("copy shortcut = %q", cfg.Shortcuts[keymap.Copy])
 	}
 }

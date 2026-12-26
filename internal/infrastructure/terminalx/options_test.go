@@ -67,15 +67,15 @@ func TestOptionsDisableCopyOnSelect(t *testing.T) {
 	}
 }
 
-func TestOptionsMapsPwdCallback(t *testing.T) {
+func TestOptionsMapsDirChangeCallback(t *testing.T) {
 	got := ""
-	opts := Options(Policy{Settings: model.DefaultSettings(), OnPwd: func(dir string) { got = dir }})
-	if opts.OnPwd == nil {
-		t.Fatal("OnPwd callback was not mapped")
+	opts := Options(Policy{Settings: model.DefaultSettings(), OnDirChange: func(dir string) { got = dir }})
+	if opts.OnDirChange == nil {
+		t.Fatal("OnDirChange callback was not mapped")
 	}
-	opts.OnPwd("/srv/app")
+	opts.OnDirChange("/srv/app")
 	if got != "/srv/app" {
-		t.Fatalf("OnPwd = %q, want /srv/app", got)
+		t.Fatalf("OnDirChange = %q, want /srv/app", got)
 	}
 }
 

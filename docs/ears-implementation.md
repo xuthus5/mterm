@@ -228,14 +228,14 @@ idle
 | TERM-002 | P0 | 系统必须把 SSH 会话作为 `terminal.Options.Conn` 传入，由 Ghostty VT 解析并原生绘制。 | done | 集成测试 |
 | TERM-003 | P0 | 系统必须支持 ANSI 16 色、256 色、真彩色、光标、滚动缓冲、宽字符和常见终端模式。 | done | 复用 libghostty-vt 能力 |
 | TERM-004 | P0 | 当用户输入按键、粘贴或使用输入法时，系统必须按终端模式编码并写入远端，不得吞掉 Ctrl/Alt/Meta。 | done | `TestKeyboardCtrlAltAndPasteAreWritten`、`TestTerminalIMECommitWritesText` 验证 Ctrl/Alt、粘贴和 IME 输入写入远端 |
-| TERM-005 | P0 | 复制选区或粘贴时，系统必须使用终端剪贴板通道，并遵守 bracketed paste 和程序剪贴板策略。 | done | `CopySelection()` + `Paste()`；`copyTerminalSelection`/`pasteIntoTerminal` 已接入工具栏和快捷键 |
+| TERM-005 | P0 | 复制选区或粘贴时，系统必须使用终端剪贴板通道，并遵守 bracketed paste 和程序剪贴板策略。 | done | `terminal.Selection()` + `ui.Clipboard` 复制、`Paste()` 粘贴；`copyTerminalSelection`/`pasteIntoTerminal` 已接入工具栏和快捷键 |
 | TERM-006 | P0 | 系统必须提供复制、粘贴、清屏、搜索的可见入口和快捷键。 | done | 顶部按钮和 `ui_shortcuts.go` 覆盖复制/粘贴/清屏/搜索；更多操作菜单同入口 |
 | TERM-007 | P0 | 窗口或侧栏变化时，终端必须重新计算行列并同步 SSH，不得出现本地换行和远端 PTY 不一致。 | done | 真实远端 `stty size` |
 | TERM-008 | P0 | 标签切到后台时必须保留终端状态和滚动缓冲，切回不得重建终端。 | done | 终端对象按标签保存 |
 | TERM-009 | P1 | 系统必须支持终端搜索：文本、下一个/上一个、高亮、关闭并恢复输入焦点。 | done | `runSearch/searchNext/searchPrevious/closeSearch`；`closeSearch` 调用 `t.Focus()` |
 | TERM-010 | P1 | 终端输出链接必须可点击，外部 URL 限制 `http`/`https` 并请求确认。 | done | `security.HTTPURL` + `requestLink` + `linkDialog`；`TestOpenLinkRejectsUnsafeSchemes` |
 | TERM-011 | P1 | 系统必须支持字体族、字号、光标、闪烁、滚动回看和主题设置，并在新终端生效。 | done | `terminalx.Options` 映射全部字段；设置页可编辑；`TestOptionsMapping` |
-| TERM-012 | P1 | 程序通过 OSC 设置标题时，系统必须清洗控制字符后更新标签；手动重命名优先。 | done | `terminalTitleChanged` + `sanitizeTerminalTitle` + `ManualTitle`；`TestSanitizeTerminalTitle` |
+| TERM-012 | P1 | 程序通过 OSC 设置标题时，系统必须保持会话标签使用会话名称，不得被远端标题覆盖；手动重命名优先。 | done | `terminalTitleChanged` 忽略远端标题、`ManualTitle` 保留手动名称；`TestTerminalProgramTitleDoesNotReplaceSessionTitle`、`TestSanitizeTerminalTitle` |
 | TERM-013 | P1 | 系统必须支持选择即复制（默认开启）、可配置鼠标右键行为（默认展示菜单，可选右键即粘贴）和可配置内边距，且不破坏程序鼠标模式。 | done | `CopyOnSelect`、`RightClickAction` 与 Padding 已接入终端设置页并实时应用到已有终端；`TestOptionsMapSafeDefaults`、`TestTerminalSetRightClickPasteAppliesLive`、`TestSettingsTerminalMouseAndCopyOnSelect`；`TestTerminalRightClickReachesTrackingProgram` 验证程序鼠标模式的 SGR 序列 |
 | TERM-014 | P1 | 终端设置必须提供本地终端选择：应用必须按当前操作系统主动探测可用 shell（Unix 的 `$SHELL`、`PATH`、`/etc/shells`、bash/zsh/fish 等，Windows 的 PowerShell、Windows PowerShell、cmd、Git Bash），支持手动填写可执行文件路径；本地终端标签必须使用该配置，留空使用系统默认。 | done | `TestDetectUnixProbesEnvironmentPathAndShells`、`TestDetectWindowsFindsPowerShellCmdAndGitBash`、`TestLocalShellSettingsDetectionAndSelection`、`TestLocalShellSettingsManualPathAndValidation`、`TestConnectionManagerConnectedTerminalAndLocalShell` |
 | TERM-014 | P1 | 滚动缓冲达到上限时必须淘汰最旧内容，不得无限增长。 | done | `Settings.Scrollback` 已传入终端 |
@@ -244,7 +244,7 @@ idle
 
 | ID | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|
-| TAB-001 | P0 | 打开主机时必须创建或聚焦标签，标题默认使用主机名。 | done | 代码审查 |
+| TAB-001 | P0 | 打开主机时必须创建或聚焦标签，标题默认使用会话名称；同一会话的多个终端必须按打开顺序显示为 `名称`、`名称 #2`、`名称 #3`，关闭标签或重命名会话后必须重新计算自动标题，手动重命名优先。 | done | `sessionTitleWithOrdinal`、`normalizeSessionTitles`、`refreshSessionTitles`；`TestDuplicateSessionTabsUseNumberedSessionNames`、`TestLocalShellTabsUseNumberedSessionNames`、`TestRestoredTitlesUseSessionNamesAndPreserveManualNames`、`TestSessionTitlePersistenceIsCoalesced` |
 | TAB-002 | P0 | 单击标签时必须切换终端，不得销毁其他标签会话。 | done | 手工 |
 | TAB-003 | P0 | 标签溢出时必须提供横向滚动、左右按钮和全部标签菜单。 | done | 截图 + 手工 |
 | TAB-004 | P0 | 关闭标签时必须关闭对应会话，并按相邻规则选择活动标签。 | done | 代码审查 |
@@ -347,7 +347,7 @@ idle
 | SFTP-009 | P2 | 文件面板必须提供紧凑停靠布局、固定列、窄宽度横向滚动、面包屑、多选、隐藏文件、排序与更多操作菜单；表头与数据列必须对齐且不得重叠。 | done | 280px 窄布局隐藏标题和标签文案且不溢出；文件列表在面板小于 560px 时保持固定列宽并用 `ScrollBoth` 横向滚动查看完整列；`TestFilePanelRendersDockedControlsAndRows`、`TestFilePanelNarrowHeaderHidesLabelsWithoutOverflow`、`TestFilePanelListScrollsHorizontallyWithoutOverlap` |
 | SFTP-010 | P2 | 支持多文件/文件夹上传、拖拽上传、递归下载、自定义下载目录、冲突确认与符号链接拒绝。 | done | `uploadFolderDialog`、`downloadNamesToDialog`、递归计划；`TestFilePanelRecursiveUploadAndDownloadPlans`、`TestFilePanelChmodAndDragDropIsolation` |
 | SFTP-011 | P2 | 传输队列必须显示进度、速度与 ETA，并支持取消、重试、移除、清空和完成后定位下载文件。 | done | `transferMetrics`/`formatTransferMetrics`；`TestTransferMetrics`、`TestDownloadRetriesThenSucceeds`、`TestManualRetryAfterFailure` |
-| SFTP-012 | P2 | 文件面板在启用跟随时必须自动同步终端通过 OSC 7 报告的当前目录；不合法路径不得改变面板目录。 | done | vendored terminal 暴露 `OnPwd`；`TestTerminalOSC7ReportsWorkingDirectory`、`TestNormalizeTerminalDirectory`、`TestFilePanelFollowsTerminalDirectory` |
+| SFTP-012 | P2 | 文件面板在启用跟随时必须自动同步终端通过 OSC 7 报告的当前目录；不合法路径不得改变面板目录。 | done | 上游 terminal 暴露 `OnDirChange`；`TestTerminalOSC7ReportsWorkingDirectory`、`TestNormalizeTerminalDirectory`、`TestFilePanelFollowsTerminalDirectory` |
 | SFTP-013 | P2 | 文件传输不得设置固定总时长超时；仅在连续无实际字节进展达到配置阈值时中止，阈值设为 0 时必须关闭无进展检测；超时或取消必须中止阻塞中的远端请求并保留可恢复状态。 | done | `Options.NoProgressTimeout`/`armProgressWatchdog`；`TestNoProgressWatchdogDisabledKeepsTransferAlive`、`TestNoProgressAbortsBlockedRemoteOpen`、`TestFileTransferDisabledStallWatchdogKeepsTransferAlive` |
 | SFTP-014 | P2 | 单文件必须在受控并发窗口内使用 SFTP 读写流水线；整个应用必须共享全局在途请求与内存预算上限，并限制同时运行的文件数；底层库不得绕过预算隐藏拆包并发。 | done | `pipelineRead`/`pipelineWrite`、`adaptiveGate`、`Limiter`、`scheduleFileTransfers`、`sftp.UseConcurrentReads/Writes(false)`；`TestPipelineDownloadUsesBoundedConcurrentReads`、`TestGlobalLimiterBoundsRequestsAcrossTasks`、`TestSFTPSequentialOperationsDoNotFanOutHiddenRequests`、`TestFileTransferSchedulerLimitsConcurrentFiles` |
 | SFTP-015 | P2 | 上传和下载中断后必须保留已确认的连续前缀并支持续传；下载使用本地临时文件原子替换，上传使用远端临时文件提交；重试前必须校验源签名与临时文件安全性；临时文件保留策略必须支持立即删除、按天清理和永久保留。 | done | `download`/`upload` 临时文件与签名校验、`cleanupStaleLocalTemps`/`cleanupStaleRemoteTemps`；`TestPipelineDownloadResumePreservesContiguousPrefix`、`TestUploadResumeTruncatesUnsafeTailAndContinues`、`TestCanceledUploadPreservesResumeStateWithoutRemoteStat`、`TestStaleTemporaryCleanupSkipsFreshAndSymlinks` |

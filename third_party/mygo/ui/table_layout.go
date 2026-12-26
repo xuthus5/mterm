@@ -231,7 +231,7 @@ func (t *tableCore) geom(rowW float32) *tableGeom {
 		share := max(room, 0) / float32(flex)
 		took := false
 		for k, j := range order {
-			if g.w[k] < 0 {
+			if g.w[k] == -1 {
 				if least := max(t.cols[j].MinWidth, tableFlexMin); least > share {
 					g.w[k] = -least - 1 // taken, told apart from those sharing
 					room -= least
@@ -377,9 +377,10 @@ type tableStrip struct {
 	linked int
 	// s is the scroll sideways the strip was placed at, w and h its size,
 	// rowW the width its columns were placed in; wx and ww are where its
-	// wrap is and how wide.
-	s, w, h, rowW, wx, ww float32
-	placing               bool
+	// wrap is and how wide. view is how wide the view was that the columns
+	// were made for (VirtualColumns).
+	s, w, h, rowW, wx, ww, view float32
+	placing                     bool
 	// look is how a row choosing cells shows them (CellSelect).
 	look *cellLook
 }
@@ -426,7 +427,7 @@ func (s *tableStrip) parentOf(j int) nodeID {
 
 // follows reports whether a row places its cells again as the rows
 // scroll sideways: those pinned stay where they are in view, and with
-// VirtualColumns, those in view come.
+// VirtualColumns, those in view come, also as the view widens.
 func (s *tableStrip) follows() bool { return s.wrap != 0 || s.t.virtCols }
 
 // ContentSize returns the least width of the columns, and the height of
@@ -562,9 +563,8 @@ func (s *tableStrip) placeEdges(rtl bool) {
 		if id == 0 {
 			continue
 		}
-		if n := e.n(id); n.base != st {
-			n.base = st
-			e.setStyle(id, st)
+		if e.n(id).base != st {
+			e.setBase(id, st)
 		}
 		_, sized := t.width(j)
 		t.setHidden(id, !sized && t.pos[j] == last)
@@ -653,8 +653,9 @@ func (s *tableStrip) window(g *tableGeom, sx float32) {
 	e := t.e
 	n := len(t.ord)
 	lo, hi := 0, n
+	s.view = t.rowsW()
 	if g.allW {
-		vw := t.rowsW()
+		vw := s.view
 		x0, x1 := sx-vw/2, sx+vw+vw/2
 		lo = t.frozenN + sort.Search(n-t.frozenN, func(i int) bool {
 			k := t.frozenN + i
@@ -758,6 +759,9 @@ func (t *tableCore) edge(c *Context, j int) {
 		p.Fill(Rect{x, r.Y + r.H/4, 1, r.H / 2}, e.style(el.id).TextColor, 0)
 	})
 	el.OnPointer(func(ev PointerEvent) { t.edgePointer(j, ev) })
+	// A finger moving across drags the edge rather than a draggable
+	// ancestor.
+	e.touchOf(el.id).drags = panX
 }
 
 // edgePointer resizes column j as its edge is dragged.
@@ -772,26 +776,49 @@ func (t *tableCore) edgePointer(j int, ev PointerEvent) {
 			t.fit(j)
 			return
 		}
-		*r = tableResize{on: true, col: j, at: ev.Window.X, was: t.lay.clone()}
+		*r = tableResize{on: true, col: j, at: t.pointerX(ev), was: t.lay.clone()}
 		g := t.geom(t.head.rowW)
+		if g.allW {
+			r.from = g.w[t.pos[j]]
+			return
+		}
 		// The columns before it sharing the room left keep the widths
 		// they have, for the edge to follow the pointer: the room the
 		// column takes or gives comes from the columns after it, or
 		// scrolls.
+		// Copy the saved widths once, then update the layout after all
+		// the preceding columns have their widths.
+		madeWidths := false
 		for k, jj := range t.order() {
 			if jj == j {
 				r.from = g.w[k]
 				break
 			}
-			if _, ok := t.width(jj); !ok {
-				t.setWidth(jj, g.w[k])
+			if _, ok := t.width(jj); ok {
+				continue
 			}
+			col := &t.cols[jj]
+			id, w := col.id(), clampWidth(col, g.w[k])
+			if old, ok := t.lay.Widths[id]; ok && old == w {
+				continue
+			}
+			if !madeWidths {
+				t.lay.Widths = maps.Clone(t.lay.Widths)
+				if t.lay.Widths == nil {
+					t.lay.Widths = map[string]float32{}
+				}
+				madeWidths = true
+			}
+			t.lay.Widths[id] = w
+		}
+		if madeWidths {
+			t.changed()
 		}
 	case PointerMove:
 		if !r.on || r.col != j {
 			return
 		}
-		dx := ev.Window.X - r.at
+		dx := t.pointerX(ev) - r.at
 		if t.e.rtlAt(t.head.holder) {
 			// The edge is on the left: dragging it left widens.
 			dx = -dx
@@ -839,6 +866,12 @@ func (t *tableCore) fit(j int) {
 	}
 }
 
+// pointerX returns where the pointer is across the table as its headers
+// are laid out, under the poses around them.
+func (t *tableCore) pointerX(ev PointerEvent) float32 {
+	return t.e.unpose(t.head.holder, ev.Window).X
+}
+
 // headPointer moves column j as its header is dragged past the middle of
 // a neighbor, keeping it under the pointer.
 func (t *tableCore) headPointer(j int, ev PointerEvent) {
@@ -847,13 +880,14 @@ func (t *tableCore) headPointer(j int, ev PointerEvent) {
 	switch ev.Kind {
 	case PointerPress:
 		if ev.Button == 0 && !t.cols[j].Fixed {
-			*m = tableMove{on: true, col: j, at: ev.Window.X}
+			*m = tableMove{on: true, col: j, at: t.pointerX(ev)}
 		}
 	case PointerMove:
 		if !m.on || m.col != j {
 			return
 		}
-		dx := ev.Window.X - m.at - m.shift
+		x := t.pointerX(ev)
+		dx := x - m.at - m.shift
 		if !m.moving {
 			if abs32(dx) <= 4 {
 				return
@@ -863,7 +897,7 @@ func (t *tableCore) headPointer(j int, ev PointerEvent) {
 			e.pressTaken = true
 			if id := t.head.cells[j]; id != 0 {
 				// Pressed, and drawn above the headers it goes over.
-				e.setStyle(id, e.styles.with(e.n(id).base, style.Background(style.Palette.SurfacePressed), style.ZIndex(1)))
+				e.setStyle(id, e.styles.with(e.composeStyle(id), style.Background(style.Palette.SurfacePressed), style.ZIndex(1)))
 			}
 		}
 		sign := float32(1)
@@ -881,7 +915,7 @@ func (t *tableCore) headPointer(j int, ev PointerEvent) {
 			m.shift -= sign * g.w[k-1]
 			t.swap(k, k-1)
 		}
-		m.dx = ev.Window.X - m.at - m.shift
+		m.dx = x - m.at - m.shift
 		e.mark(t.head.holder, dirtyWindow|dirtyPaint)
 	case PointerRelease, PointerCancel:
 		if !m.on || m.col != j {
@@ -891,7 +925,7 @@ func (t *tableCore) headPointer(j int, ev PointerEvent) {
 		*m = tableMove{}
 		if moved {
 			if id := t.head.cells[j]; id != 0 {
-				e.setStyle(id, e.n(id).base)
+				e.setStyle(id, e.composeStyle(id))
 			}
 			e.mark(t.head.holder, dirtyWindow|dirtyPaint)
 			if !t.lay.Equal(from) {

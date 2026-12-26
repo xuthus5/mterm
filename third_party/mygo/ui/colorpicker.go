@@ -169,6 +169,7 @@ func ColorPicker(color *Signal[style.Color]) Element {
 		sq.Step(1)
 		sq.Label(func() string { return f.texts().Saturation() })
 		sqID := sq.id
+		e.touchOf(sqID).drags = panX | panY
 		sq.OnPointer(func(ev PointerEvent) {
 			if ev.Kind == PointerCancel || ev.Button != 0 {
 				return
@@ -229,7 +230,7 @@ func ColorPicker(color *Signal[style.Color]) Element {
 		})
 		// The hue, and the opacity.
 		hues := [...]style.Color{style.RGB(255, 0, 0), style.RGB(255, 255, 0), style.RGB(0, 255, 0), style.RGB(0, 255, 255), style.RGB(0, 0, 255), style.RGB(255, 0, 255), style.RGB(255, 0, 0)}
-		channelSlider(c, "Hue", 360, func() float64 { return hsv.Get().h }, func(h float64) {
+		channelSlider(c, func() string { return f.texts().Hue() }, 360, func() float64 { return hsv.Get().h }, func(h float64) {
 			x := hsv.Peek()
 			x.h = h
 			choose(x)
@@ -239,7 +240,7 @@ func ColorPicker(color *Signal[style.Color]) Element {
 				p.FillGradient(Rect{r.X + w*float32(i), r.Y, w + 0.5, r.H}, LinearGradient{From: hues[i], To: hues[i+1], Angle: 90}, 0)
 			}
 		})
-		channelSlider(c, "Opacity", 1, func() float64 { return hsv.Get().a }, func(a float64) {
+		channelSlider(c, func() string { return f.texts().Opacity() }, 1, func() float64 { return hsv.Get().a }, func(a float64) {
 			x := hsv.Peek()
 			x.a = a
 			choose(x)
@@ -305,10 +306,11 @@ func ColorPicker(color *Signal[style.Color]) Element {
 // channelSlider makes a slider of a color picker's channel from 0 to top,
 // named name, reading its value with get and setting it with set, whose
 // track draws.
-func channelSlider(c *Context, name string, top float64, get func() float64, set func(float64), track func(p *Painter, r Rect)) Element {
+func channelSlider(c *Context, name func() string, top float64, get func() float64, set func(float64), track func(p *Painter, r Rect)) Element {
 	e := c.e
 	el := c.add(kindBox).baseStyle(colorLooks().colorSliderStyle).Focusable().Role(RoleSlider).control().Label(name).Step(top / 100)
 	id := el.id
+	e.touchOf(id).drags = panX
 	const knob = 12
 	el.OnPointer(func(ev PointerEvent) {
 		if ev.Kind == PointerCancel || ev.Button != 0 {

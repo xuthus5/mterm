@@ -12,7 +12,7 @@ func TestResolveDefaultsAndOverride(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}
-	if got[Search].Accelerator() != "Ctrl+Alt+f" {
+	if got[Search].Accelerator() != "Ctrl+Alt+F" {
 		t.Fatalf("search = %q", got[Search].Accelerator())
 	}
 	if got[NextTab].Accelerator() != "Ctrl+Tab" {
@@ -25,7 +25,7 @@ func TestResolveRejectsDuplicatesAndFallsBack(t *testing.T) {
 	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, " "), "冲突") {
 		t.Fatalf("warnings = %v", warnings)
 	}
-	if got[Search].Accelerator() != "Ctrl+Shift+f" {
+	if got[Search].Accelerator() != "Ctrl+Shift+F" {
 		t.Fatalf("search did not fall back: %q", got[Search].Accelerator())
 	}
 	if err := Validate(map[string]string{Search: "Ctrl+Shift+C"}, nil); err == nil {

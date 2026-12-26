@@ -25,14 +25,15 @@ import (
 // window's pages.
 func (w *Window) bridgeScript() string {
 	return bridge.Script(bridge.Config{
-		Platform: jsPlatform(),
-		WindowID: w.top().id, // the window a web view is in
-		Version:  Version,
-		Secret:   w.secret,
-		Locale:   App.Locale(),
-		Dir:      appDir(),
-		Fit:      w.fitLimits(),
-		IPC:      ipcConfig(),
+		Platform:    jsPlatform(),
+		WindowID:    w.top().id, // the window a web view is in
+		Version:     Version,
+		Secret:      w.secret,
+		RuntimeName: w.runtimeName,
+		Locale:      App.Locale(),
+		Dir:         appDir(),
+		Fit:         w.fitLimits(),
+		IPC:         ipcConfig(),
 	})
 }
 
@@ -53,7 +54,7 @@ func ipcConfig() *bridge.IPC {
 	if !fetchIPC() {
 		return nil
 	}
-	schemes := Protocol.schemes()
+	schemes := appSchemes()
 	slices.Sort(schemes)
 	return &bridge.IPC{Schemes: schemes, Path: bridge.IPCPath, Origin: frontendScheme + "://localhost"}
 }
@@ -95,7 +96,8 @@ func (w *Window) zoomChanged() {
 const preferencesScriptIndex = 1
 
 // pageScripts are the scripts a page of the window gets at document start:
-// the bridge, the preferences of the page and the preload script.
+// the bridge, the preferences of the page, the console script while it
+// has OnConsoleMessage listeners and the preload script.
 // It binds the controls of a title bar the first time a window has a page
 // (bindTitleBarControls).
 func (w *Window) pageScripts() []platform.UserScript {
@@ -103,6 +105,9 @@ func (w *Window) pageScripts() []platform.UserScript {
 		bindTitleBarControls()
 	}
 	scripts := []platform.UserScript{{Source: w.bridgeScript()}, {Source: preferencesScript()}}
+	if w.consoleHooked {
+		scripts = append(scripts, platform.UserScript{Source: consoleScript(w)})
+	}
 	if w.preload != "" {
 		scripts = append(scripts, platform.UserScript{Source: w.preload, AllFrames: w.preloadAllFrames})
 	}
@@ -330,12 +335,22 @@ func (w *Window) handleMessage(msg string) {
 	// Calls are decoded and executed off the main thread. The page context
 	// is captured here so a navigation cannot slip in between.
 	if len(msg) > 12 && msg[:12] == `{"t":"call",` {
-		if w.untrusted {
-			// Rejected right away, without a goroutine per message.
-			handleCall(w, nil, msg, false)
+		if !w.trusted {
+			// Refused right away, without a goroutine per message, and
+			// without decoding its arguments, which could expand many
+			// times over in the decoder.
+			refuseCall(w, msg)
 			return
 		}
 		go handleCall(w, w.pageContext(), msg, w.trusted)
+		return
+	}
+	// The console script's (console.go), which only apps that listen link,
+	// heard while the window's pages get it.
+	if strings.HasPrefix(msg, `{"t":"console",`) {
+		if w.consoleHooked {
+			consoleMessage(w, msg)
+		}
 		return
 	}
 	// A source's value is the largest message a page sends: decode only
@@ -344,6 +359,9 @@ func (w *Window) handleMessage(msg string) {
 	// one written otherwise falls through and is dropped, which only the
 	// page's own bridge could do, and it never does.
 	if len(msg) > 16 && msg[:16] == `{"t":"src-push",` {
+		if !w.trusted {
+			return // a page that may not call holds no sources either
+		}
 		if hooks := sourceHooksPtr.Load(); hooks != nil {
 			var m struct {
 				C int64    `json:"c"`
@@ -387,11 +405,7 @@ func (w *Window) handleMessage(msg string) {
 		// the reply is of no use to it.
 		w.cancelCall(m.ID, m.K)
 	case "dom-ready":
-		w.outMu.Lock()
-		w.domReady = true
-		w.outbox = append(w.outbox, w.held...)
-		w.held = nil
-		w.outMu.Unlock()
+		w.releaseHeld()
 		// The script at document start may tell a later page the room of
 		// the controls before a change.
 		w.sendTitleBar()
@@ -438,10 +452,58 @@ func (w *Window) handleMessage(msg string) {
 	case "chan-close":
 		w.pageClosedChannel(m.C, m.K)
 	case "src-end":
+		if !w.trusted {
+			return // a page that may not call holds no sources either
+		}
 		if hooks := sourceHooksPtr.Load(); hooks != nil {
 			hooks.message(w, m.C, m.K, nil, true)
 		}
 	}
+}
+
+// consoleMuteScript mutes the console script's hook in the page showing
+// as the last OnConsoleMessage listener goes.
+const consoleMuteScript = bridge.ConsoleMuteScript
+
+// linkConsole links what the page's console takes (OnConsoleMessage):
+// its script, and the decoding of its messages.
+func linkConsole() {
+	consoleOnce.Do(func() {
+		consoleScript = func(w *Window) string {
+			limit := maxConsoleMessage
+			if w.untrusted {
+				limit = maxUntrustedMessage - len(w.secret) // what handleMessage takes
+			}
+			return bridge.ConsoleScript(bridge.ConsoleConfig{Secret: w.secret, Max: limit})
+		}
+		consoleMessage = consoleMessageOf
+	})
+}
+
+// consoleMessageOf tells the listeners of the page's console a message of
+// its script. Main thread only.
+func consoleMessageOf(w *Window, msg string) {
+	var m struct {
+		L string `json:"l"` // level
+		V string `json:"v"` // text
+		U string `json:"u"` // URL, line and column
+		N int    `json:"n"`
+		C int    `json:"c"`
+		S string `json:"s"` // stack
+	}
+	// A lone surrogate, which a page may log, as U+FFFD.
+	if err := json.Unmarshal(stringBytes(msg), &m, jsontext.AllowInvalidUTF8(true)); err != nil {
+		return
+	}
+	level := ConsoleLevel(m.L)
+	switch level {
+	case ConsoleLog, ConsoleInfo, ConsoleWarn, ConsoleError, ConsoleDebug:
+	default:
+		level = ConsoleLog
+	}
+	// The URLs WebView2 gives the app's schemes, as Page.URL names them;
+	// the text is the page's own.
+	fire1(&w.onConsoleMessage, ConsoleMessage{Level: level, Text: m.V, URL: appURL(m.U), Line: m.N, Column: m.C, Stack: appURLs(m.S)})
 }
 
 // findScript returns the script with which FindInPage asks the bridge.

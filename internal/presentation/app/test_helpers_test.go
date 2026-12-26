@@ -145,6 +145,7 @@ func newHarnessAppWithTerminalPort(t *testing.T, terminalPort application.Termin
 	a.winW.Set(1280)
 	a.winH.Set(800)
 	t.Cleanup(func() {
+		a.cancelScheduledSessionPersist()
 		if a.services != nil && a.services.AI != nil {
 			a.services.AI.Close()
 		}
@@ -157,6 +158,7 @@ func newHarnessAppWithTerminalPort(t *testing.T, terminalPort application.Termin
 			}()
 			mainQueue.wait(done)
 		}
+		mainQueue.pump()
 	})
 	return a, h
 }
@@ -178,7 +180,7 @@ func (testTerminalPort) Create(spec application.TerminalSpec) (application.Termi
 		Conn:          spec.Conn,
 		Command:       spec.Command,
 		OnTitle:       spec.OnTitle,
-		OnPwd:         spec.OnPwd,
+		OnDirChange:   spec.OnDirChange,
 		OnExit:        spec.OnExit,
 		OnFocus:       spec.OnFocus,
 		OpenLink:      spec.OpenLink,

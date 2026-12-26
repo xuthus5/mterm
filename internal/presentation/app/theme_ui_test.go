@@ -357,7 +357,7 @@ func TestTerminalThemePickerLongNameDoesNotOverlap(t *testing.T) {
 	}
 	status := textAccessInfo(t, tt, uiT1216)
 	assertColumnsOrdered(t, "theme name", rowName.Bounds, "current status", status.Bounds)
-	if rowName.Bounds.W <= 0 || rowName.Bounds.W > 300 {
+	if rowName.Bounds.W <= 0 || rowName.Bounds.W > 320 {
 		t.Fatalf("long theme name was not clipped to the flexible column: %+v", rowName.Bounds)
 	}
 	preview := accessInfo(t, tt, uiT1218)

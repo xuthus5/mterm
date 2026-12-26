@@ -58,6 +58,20 @@ func (a *app) termFor(key string) *terminal.Terminal {
 	return t
 }
 
+func terminalSelectionText(t application.Terminal) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	if native, ok := t.(*terminal.Terminal); ok {
+		selection := native.Selection()
+		return selection.Text, selection.Selected
+	}
+	if reader, ok := t.(interface{ SelectionText() (string, bool) }); ok {
+		return reader.SelectionText()
+	}
+	return "", false
+}
+
 func (a *app) setTerminal(key string, t application.Terminal) {
 	if c := a.connections(); c != nil {
 		c.SetTerminal(key, t)
@@ -88,9 +102,9 @@ func (a *app) connectionHooks() application.ConnectionHooks {
 		OnHostConnected: func(key string, host model.Host) {
 			a.onMain(func() { a.refreshStore() })
 		},
-		OnTitle: func(key, title string) { a.terminalTitleChanged(key, title) },
-		OnPwd:   func(key, dir string) { a.terminalDirectoryChanged(key, dir) },
-		OnFocus: func(key string) { a.setActivePane(key) },
+		OnTitle:     func(key, title string) { a.terminalTitleChanged(key, title) },
+		OnDirChange: func(key, dir string) { a.terminalDirectoryChanged(key, dir) },
+		OnFocus:     func(key string) { a.setActivePane(key) },
 		OnCopyProgram: func() {
 			a.onMain(func() { ui.Current().Toast(uiT301) })
 		},

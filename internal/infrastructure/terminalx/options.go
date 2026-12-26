@@ -19,7 +19,7 @@ type Policy struct {
 	DarkTheme          *terminal.Theme
 	Font               terminal.Font
 	OnTitle            func(string)
-	OnPwd              func(string)
+	OnDirChange        func(string)
 	OnExit             func(int)
 	OnCopy             func(string, terminal.CopySource)
 	OnFocus            func(bool)
@@ -49,7 +49,7 @@ func Options(p Policy) terminal.Options {
 		NoClipboardWrite:   s.OSC52Write != model.OSC52Allow,
 		ClipboardRead:      clipboardRead(s.OSC52Read),
 		OnTitle:            p.OnTitle,
-		OnPwd:              p.OnPwd,
+		OnDirChange:        p.OnDirChange,
 		OnExit:             p.OnExit,
 		OnCopy:             p.OnCopy,
 		OnFocus:            p.OnFocus,

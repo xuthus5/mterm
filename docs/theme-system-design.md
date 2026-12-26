@@ -42,7 +42,7 @@ mterm 的主题系统拆成两个相互独立、可分别选择的主题域：
 - `internal/presentation/app/main.go:1558` 的 `a.theme()` 固定调用 `theme.NewYork(a.dark.Peek())`。
 - 主窗口和设置窗口的 `WindowOptions.BackgroundColor` 目前硬编码为 `#F6F5F1`：`internal/presentation/app/main.go:3394`、`internal/presentation/app/settings.go:575`。
 - 大多数组件使用 `s.Palette.*`，会跟随 `ui.Context.SetTheme` 自动变化；但阴影、遮罩、危险按钮文字和少量局部浮层仍使用 `s.RGBA`/`s.Hex` 硬编码。
-- `third_party/mygo/ui/theme.go:13` 的 `ui.Theme` 已支持语义颜色、焦点环、滚动条、`Radius`、`Spacing`、`Inverse`、`DisabledOpacity` 等基础 Token。
+- `third_party/mygo/ui/theme.go:14` 的 `ui.Theme` 已支持语义颜色、焦点环、滚动条、`Radius`、`Spacing`、`Inverse`、`DisabledOpacity` 等基础 Token。
 
 ### 1.2 终端主题
 
@@ -53,7 +53,7 @@ mterm 的主题系统拆成两个相互独立、可分别选择的主题域：
   - `third_party/mygo/plugins/terminal/ghostty.go:52`：`terminal.GhosttyThemes()`；
   - `third_party/mygo/plugins/terminal/ghostty.go:131`：`terminal.ParseGhosttyTheme(data)`；
   - 当前生成表约 617 个内置主题，来源为 Ghostty 打包的 iTerm2-Color-Schemes 主题集合。
-- `third_party/mygo/plugins/terminal/theme.go:12` 的 `terminal.Theme` 已包含背景、前景、光标、选区、搜索高亮和 16 色 palette；`terminal.Options` 已有 `Theme` 和 `DarkTheme`；`Terminal.SetTheme(theme, dark)` 支持运行时切换（`third_party/mygo/plugins/terminal/terminal.go:1116`）。
+- `third_party/mygo/plugins/terminal/theme.go:12` 的 `terminal.Theme` 已包含背景、前景、光标、选区、搜索高亮和 16 色 palette；`terminal.Options` 已有 `Theme` 和 `DarkTheme`；`Terminal.SetTheme(theme, dark)` 支持运行时切换（`third_party/mygo/plugins/terminal/terminal.go:1350`）。
 - mterm 设置模型和设置页还没有终端主题字段或选择入口。
 
 ### 1.3 存储
@@ -195,7 +195,7 @@ ThemePreset + Dark
 - 未知 preset 回退 `new_york` 并产生 warning；空 preset 在加载时归一化为 `new_york`。
 - 主窗口和设置窗口各自在自己的 `ui.Context` 中订阅应用主题信号并调用 `SetTheme`；不能假设一个窗口的 `applyTheme` 会更新另一个窗口。
 - 应用主题切换不递增 `a.rev`、不重建终端、不重新创建会话树；只让 MyGo 主题重绘。
-- 应用主题切换后更新所有窗口的原生背景色；`mygo.Window.SetBackgroundColor` 已在 `third_party/mygo/window.go:1417` 提供。启动时窗口创建前就应解析初始主题并填入 `WindowOptions.BackgroundColor`，避免深色主题启动白闪。
+- 应用主题切换后更新所有窗口的原生背景色；`mygo.Window.SetBackgroundColor` 已在 `third_party/mygo/window.go:1479` 提供。启动时窗口创建前就应解析初始主题并填入 `WindowOptions.BackgroundColor`，避免深色主题启动白闪。
 
 ### 4.2 mterm 专用 Token
 

@@ -400,6 +400,21 @@ func (c *Context) SetMenuPresentation(p MenuPresentation) {
 	}
 }
 
+// PopoverMenuOpen reports whether an element's menu shows drawn in the
+// window: a PopoverMenu, a PopoverMenuButton's, or a ContextMenu's or
+// Menu's while the window draws its menus, whichever element it is of.
+// The menus the system shows do not count, nor those of MenuBase and
+// ContextMenuBase, which have a signal of the app's. A binding, memo or
+// effect reading it runs again as it changes: an app showing controls on
+// the row under the pointer keeps them there until the menu opened from
+// the row closes. Whether one button's menu shows is its
+// PopoverMenuButtonOptions.Open.
+func (c *Context) PopoverMenuOpen() bool {
+	readWindowValue(&c.e.menuSig)
+	t, _ := c.e.menuOpen.(*menuTrigger)
+	return t != nil && t.dm != nil
+}
+
 // ContextMenu gives the element a context menu, which build fills as it
 // opens. It opens where the element is clicked with the secondary button,
 // or Control-clicked on macOS, and below the element for the menu key or
@@ -596,12 +611,15 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	expands(el, t.open.Get)
 	// The pointer opens the menu as it goes down, and the item it is
 	// released on is chosen; a click, Enter and assistive technology's
-	// press toggle it.
+	// press toggle it. A finger taps it instead, as Android's views click
+	// as it lifts within the slop: one that goes on to swipe pans what
+	// scrolls around it and opens nothing.
 	el.OnClick(func() { t.toggle(true) })
 	x := e.x(id)
 	prev := x.onPointer
+	x.fingerPans = prev == nil || x.fingerPans
 	x.onPointer = func(ev PointerEvent) {
-		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id {
+		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id && !e.byFinger {
 			// The menu takes the press: no click follows its release.
 			e.pressed = 0
 			e.setState(id, statePressed, false)
@@ -616,7 +634,7 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	}
 	el.OnKey(func(k KeyEvent) bool {
 		switch {
-		case k.Mods != 0:
+		case k.Mods != 0 || e.clicksInside(id, k):
 			return false
 		case k.Key == KeyEnter || k.Key == KeySpace || k.Key == KeyDown:
 			t.toggle(true)
@@ -683,7 +701,8 @@ func (t *menuTrigger) show(p Point, keys bool) {
 			}
 		}, nil)
 	})
-	if len(m.items) == 0 {
+	// m is nil when build held, reading an async value that has not landed.
+	if m == nil || len(m.items) == 0 {
 		follow.Dispose()
 		// Nothing to show: an Open the app set says so.
 		if t.open.Peek() {
@@ -736,6 +755,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 			e.menuOpen = nil
 		}
 		t.open.Set(false)
+		e.changed(e.menuSig)
 	}}
 	// A press outside closes it and goes on to what it is on: a
 	// right-click elsewhere opens the menu there, a press on a button
@@ -756,6 +776,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 	t.dm = dm
 	t.open.Set(true)
 	dm.show(keys)
+	e.changed(e.menuSig)
 	if !t.button && !keys && e.pressed == 0 {
 		// A context menu the pointer opened: releasing the button on an
 		// item chooses it.
@@ -806,14 +827,22 @@ func (t *menuTrigger) close() {
 	}
 }
 
-// menuStyle is the look of a menu drawn in the window, menuRowStyle of
-// its items, and menuHiStyle of the item highlighted.
-func menuStyle() style.Attr {
+// menuPanelStyle is the look of a menu's panel without scrolling of its
+// own, for panels whose inner list scrolls (virtualized select/combobox
+// popups). menuStyle adds Overflow Scroll for panels whose rows are all
+// direct children.
+func menuPanelStyle() style.Attr {
 	return style.Of(
-		style.Padding(4), themedRadius(8), style.MinWidth(160), style.Overflow(style.Scroll),
+		style.Padding(4), themedRadius(8), style.MinWidth(160),
 		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.16)}),
 	)
+}
+
+// menuStyle is the look of a menu drawn in the window, menuRowStyle of
+// its items, and menuHiStyle of the item highlighted.
+func menuStyle() style.Attr {
+	return style.Of(menuPanelStyle(), style.Overflow(style.Scroll))
 }
 
 // menuRowStyle is the look of a menu's item. One that cannot be chosen
@@ -861,8 +890,8 @@ type drawnMenu struct {
 	subOf       int
 	// subAt is the item whose submenu shows, -1 for none, which its row
 	// reads expanded by; name is a submenu's, its item's label.
-	subAt *Signal[int]
-	name  string
+	subAt   *Signal[int]
+	name    string
 	// trigger is the menu button a root menu opened from, which names
 	// it when it has no name of its own, as ARIA's menu button pattern.
 	trigger nodeID
@@ -885,6 +914,10 @@ type drawnMenu struct {
 	last      Point
 	aimed     int
 	aimCancel func()
+	// rest is where the pointer was as the menu opened, updated or a key
+	// last moved the highlight, which it takes back once it moves from
+	// there, rather than as the menu scrolls or changes under it.
+	rest stillPointer
 }
 
 // menuAimGrace is how long the pointer heading for a submenu across the
@@ -904,6 +937,7 @@ func (dm *drawnMenu) show(keys bool) {
 	}
 	dm.l.dismiss = dm.close
 	dm.aimed = -1
+	dm.rest.hold(c.e.pointer)
 	c.pushLayer(&dm.l, func(panel Element) {
 		dm.panel = panel
 		dm.build()
@@ -930,7 +964,7 @@ func (dm *drawnMenu) build() {
 	panel.Role(RoleMenu).Focusable()
 	if name := dm.name; name != "" {
 		// A submenu is named by its item.
-		panel.Access(func(n *platform.AccessNode) {
+		panel.access(func(n *platform.AccessNode) {
 			if n.Label == "" {
 				n.Label = name
 			}
@@ -938,7 +972,7 @@ func (dm *drawnMenu) build() {
 	} else if t := dm.trigger; t != 0 {
 		// A menu button's menu is named by the button.
 		e, gen := dm.c.e, dm.c.e.n(t).gen
-		panel.Access(func(n *platform.AccessNode) {
+		panel.access(func(n *platform.AccessNode) {
 			if n.Label == "" && e.n(t).gen == gen {
 				n.Label = e.accessName(t)
 			}
@@ -980,6 +1014,7 @@ func (dm *drawnMenu) setMenu(m *Menu, hi int) {
 	}
 	dm.tell(dm.hi.Peek(), false)
 	dm.m = m
+	dm.rest.hold(dm.c.e.pointer)
 	dm.hi.Set(hi)
 	dm.tell(hi, true)
 	dm.buildRows(0)
@@ -1041,6 +1076,9 @@ func (dm *drawnMenu) update(m *Menu) {
 	}
 	if to != hi {
 		dm.tell(hi, false)
+	}
+	if k < len(old.items) || k < len(m.items) {
+		dm.rest.hold(e.pointer)
 	}
 	dm.removeRows(k)
 	dm.m = m
@@ -1151,7 +1189,7 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		// one that cannot be chosen too, to say why.
 		row.Tooltip(it.tooltip)
 		if desc != it.tooltip {
-			row.Access(func(n *platform.AccessNode) { n.Description = desc })
+			row.access(func(n *platform.AccessNode) { n.Description = desc })
 		}
 	} else {
 		x.desc = desc
@@ -1206,7 +1244,7 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		return mutedStyle()
 	}
 	row.OnHover(func(in bool) {
-		if in {
+		if in && dm.rest.moved(c.e.pointer) {
 			dm.pointerAt(i)
 		}
 	})
@@ -1404,6 +1442,7 @@ func (dm *drawnMenu) setHi(i int, keys bool) {
 	// is its ring.
 	e.setFocus(dm.rows[i], keys)
 	if keys {
+		dm.rest.hold(e.pointer)
 		e.reveal(dm.rows[i])
 	}
 }
@@ -1744,9 +1783,6 @@ func shortcutText(mods Modifiers, key Key) string {
 	if name == "" {
 		return ""
 	}
-	if len(name) == 1 {
-		name = strings.ToUpper(name)
-	}
 	var b strings.Builder
 	if platform.MacKeys || platform.MacBrowser {
 		if platform.MacBrowser {
@@ -1803,7 +1839,7 @@ var macKeySymbols = map[Key]string{
 func keyName(k Key) string {
 	switch {
 	case k >= KeyA && k <= KeyZ:
-		return string(rune('a' + k - KeyA))
+		return string(rune('A' + k - KeyA))
 	case k >= Key0 && k <= Key9:
 		return string(rune('0' + k - Key0))
 	case k >= KeyF1 && k <= KeyF12:
