@@ -74,7 +74,7 @@ cmd/mterm -> presentation + infrastructure + application（唯一 composition ro
 - bucket 包括 `meta`、`hosts`、`groups`、`identities`、`identity_paths`、`sessions`、`macros`、`history`、`credentials`、`settings`、`window_state`、`tunnels`、`audit`；当前 `SchemaVersion = 3`，详见 [`docs/storage-bbolt.md`](docs/storage-bbolt.md)。
 - 隧道配置按主机保存在 `tunnels` bucket，运行时监听与状态只存内存；删除主机必须同事务级联删除其隧道配置，并在确认框提示数量。
 - 设置按 `ui/terminal/connection/security/transfer/shortcuts/mcp/ai-assistant` 逻辑分组存为 JSON key；旧 `ai` 分组在打开数据库时迁移到 `mcp` 与 `ai-assistant` 并删除。窗口状态通过 `mygo.WindowStateStore` 写入 `window_state`，退出时由 composition root 在 MyGo 返回后关闭 DB。
-- 命令历史上限 `10000` 条，追加与裁剪在同一写事务内；`known_hosts`、私钥文件、`mterm.log`、`session-running` 继续独立于 bbolt。
+- 命令历史默认上限 `1000` 条，可在设置中配置为 `1..10000`（硬上限 `10000`）；同一主机的重复命令移到最前，追加、去重与裁剪在同一写事务内。SSH Bash 会话通过会话级 shell 集成回传最终执行的完整命令行，不按按键字节猜测；`known_hosts`、私钥文件、`mterm.log`、`session-running` 继续独立于 bbolt。
 - 当前阶段按用户要求允许将主机密码/私钥口令明文保存在独立 `credentials` bucket（键为 `hostID#password` / `hostID#passphrase`）；后续安全加固必须迁移到加密存储或系统钥匙串。
 - 凭据读取顺序为内存 → bbolt `credentials` → 系统钥匙串（钥匙串命中时回填 bbolt）；主机表单、密码提示、CSV 导入均统一走 `CredentialService`。
 - MCP Token（`mcp#server_token`）与模型提供商 API Key（`assistant#provider#<profileID>#api_key`）直接写入 bbolt `credentials` bucket，不使用系统钥匙串；删除主机时不得误删这些应用级密钥。

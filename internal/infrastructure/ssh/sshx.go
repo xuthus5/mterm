@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"mterm/internal/domain/model"
+	"mterm/internal/infrastructure/shellhistory"
 )
 
 // Prompt asks the user for a secret, such as a password.
@@ -27,19 +29,20 @@ type Prompt func(kind, message string) (string, error)
 
 // DialOptions is everything needed to open one shell.
 type DialOptions struct {
-	Host            model.Host
-	Password        string
-	Passphrase      string
-	Identity        string
-	Certificate     string
-	HostKey         ssh.HostKeyCallback
-	Prompt          Prompt
-	Agent           bool
-	AgentForwarding bool
-	Timeout         time.Duration
-	Keepalive       time.Duration
-	KeepaliveFails  int
-	Cols, Rows      int
+	Host              model.Host
+	Password          string
+	Passphrase        string
+	Identity          string
+	Certificate       string
+	HostKey           ssh.HostKeyCallback
+	Prompt            Prompt
+	Agent             bool
+	AgentForwarding   bool
+	Timeout           time.Duration
+	Keepalive         time.Duration
+	KeepaliveFails    int
+	Cols, Rows        int
+	ShellHistoryToken string
 }
 
 // Conn is an SSH shell session as an io.ReadWriteCloser that can resize
@@ -95,6 +98,7 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	bashHistory := o.Host.Startup == "" && shellhistory.ValidToken(o.ShellHistoryToken) && isBashLoginShell(client)
 	session, err := client.NewSession()
 	if err != nil {
 		client.Close()
@@ -182,6 +186,18 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 			}
 			return nil, fmt.Errorf("执行启动命令: %w", err)
 		}
+	} else if bashHistory {
+		if err := session.Start(shellhistory.BashBootstrap(o.ShellHistoryToken)); err != nil {
+			session.Close()
+			client.Close()
+			if jump != nil {
+				jump.Close()
+			}
+			if agentConn != nil {
+				agentConn.Close()
+			}
+			return nil, fmt.Errorf("启动远端 shell: %w", err)
+		}
 	} else if err := session.Shell(); err != nil {
 		session.Close()
 		client.Close()
@@ -225,6 +241,30 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 		go conn.keepalive(o.Keepalive, o.KeepaliveFails)
 	}
 	return conn, nil
+}
+
+func isBashLoginShell(client *ssh.Client) bool {
+	if client == nil {
+		return false
+	}
+	probe, err := client.NewSession()
+	if err != nil {
+		return false
+	}
+	out, err := probe.Output("echo $SHELL")
+	_ = probe.Close()
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		path := strings.TrimSpace(line)
+		if strings.HasPrefix(path, "/") && path != "" {
+			if filepath.Base(path) == "bash" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Client is an authenticated SSH transport without a shell session. It is

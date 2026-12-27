@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/plugins/updater"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -21,6 +22,8 @@ type settingsForm struct {
 	terminalThemeLight  *ui.Signal[string]
 	terminalThemeDark   *ui.Signal[string]
 	terminalPicker      *terminalThemePickerState
+	appFontFamily       *ui.Signal[string]
+	appFontSize         *ui.Signal[string]
 	fontFamily          *ui.Signal[string]
 	fontSize            *ui.Signal[string]
 	localShellOption    *ui.Signal[string]
@@ -46,6 +49,7 @@ type settingsForm struct {
 	closeBehavior       *ui.Signal[string]
 	agentForward        *ui.Signal[bool]
 	history             *ui.Signal[bool]
+	historyMax          *ui.Signal[string]
 	transferStall       *ui.Signal[string]
 	transferRetries     *ui.Signal[string]
 	transferRetryBase   *ui.Signal[string]
@@ -72,6 +76,8 @@ func newSettingsForm() *settingsForm {
 		terminalThemeLight:  ui.NewSignal(""),
 		terminalThemeDark:   ui.NewSignal(""),
 		terminalPicker:      newTerminalThemePickerState(),
+		appFontFamily:       ui.NewSignal(model.DefaultAppFontFamily),
+		appFontSize:         ui.NewSignal(fmt.Sprint(model.DefaultAppFontSize)),
 		fontFamily:          ui.NewSignal(""),
 		fontSize:            ui.NewSignal(fmt.Sprint(model.DefaultSettings().FontSize)),
 		localShellOption:    ui.NewSignal(uiT1170),
@@ -97,6 +103,7 @@ func newSettingsForm() *settingsForm {
 		closeBehavior:       ui.NewSignal(closeBehaviorLabel(model.CloseBehaviorQuit)),
 		agentForward:        ui.NewSignal(false),
 		history:             ui.NewSignal(false),
+		historyMax:          ui.NewSignal(fmt.Sprint(model.HistoryDefaultMaxEntries)),
 		transferStall:       ui.NewSignal("300"),
 		transferRetries:     ui.NewSignal("3"),
 		transferRetryBase:   ui.NewSignal("2"),
@@ -124,6 +131,8 @@ func (a *app) loadSettingsForm() {
 	s := a.settings()
 	f := a.settingsForm
 	a.loadThemeForm(s)
+	f.appFontFamily.Set(s.AppFontFamily)
+	f.appFontSize.Set(fmt.Sprint(s.AppFontSize))
 	f.fontFamily.Set(s.FontFamily)
 	f.fontSize.Set(fmt.Sprint(s.FontSize))
 	a.loadLocalShellForm(s)
@@ -146,6 +155,7 @@ func (a *app) loadSettingsForm() {
 	f.confirmAll.Set(s.ConfirmCloseAll)
 	f.agentForward.Set(s.AgentForwarding)
 	f.history.Set(s.HistoryEnabled)
+	f.historyMax.Set(fmt.Sprint(s.HistoryMaxEntries))
 	f.reduceMotion.Set(s.ReduceMotion)
 	f.closeBehavior.Set(closeBehaviorLabel(s.CloseBehavior))
 	a.loadTransferForm(s.Transfer)
@@ -378,6 +388,11 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	s.ThemePreset = f.appTheme.Peek()
 	s.Dark = f.appDark.Peek()
 	s.TerminalTheme = a.terminalThemeDraft()
+	s.AppFontFamily = strings.TrimSpace(f.appFontFamily.Peek())
+	if s.AppFontFamily == "" {
+		s.AppFontFamily = model.DefaultSettings().AppFontFamily
+	}
+	s.AppFontSize = float32(intValue(f.appFontSize, model.DefaultAppFontSize, model.MinAppFontSize, model.MaxAppFontSize))
 	s.FontFamily = strings.TrimSpace(f.fontFamily.Peek())
 	if s.FontFamily == "" {
 		s.FontFamily = model.DefaultSettings().FontFamily
@@ -415,6 +430,7 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	s.ConfirmCloseAll = f.confirmAll.Peek()
 	s.AgentForwarding = f.agentForward.Peek()
 	s.HistoryEnabled = f.history.Peek()
+	s.HistoryMaxEntries = intValue(f.historyMax, model.HistoryDefaultMaxEntries, 1, model.HistoryMaxEntries)
 	s.ReduceMotion = f.reduceMotion.Peek()
 	s.CloseBehavior = closeBehaviorMode(f.closeBehavior.Peek())
 	t := s.Transfer
@@ -468,6 +484,8 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	}
 	a.syncTrayForCloseBehavior(s.CloseBehavior)
 	a.commitSettingsAppearance(s.ThemePreset, s.Dark)
+	a.appFontFamily.Set(s.AppFontFamily)
+	a.appFontSize.Set(s.AppFontSize)
 	a.terminalThemeSettings.Set(s.TerminalTheme)
 	a.reduceMotion.Set(s.ReduceMotion)
 	a.sideW.Set(s.SideWidth)
@@ -491,6 +509,7 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	if settingsNeedStructuralRefresh(before, s) {
 		a.rev.Set(a.rev.Peek() + 1)
 	}
+	a.refreshVisibleHistory()
 	if s.AI.Enabled && a.aiStatus.Peek().State == "error" {
 		if ui.Current() != nil {
 			ui.Current().Toast(a.aiStatus.Peek().Error)
@@ -701,10 +720,12 @@ func (a *app) settingsWindowView() {
 	ui.Dynamic(func() {
 		a.appTheme.Get()
 		a.dark.Get()
+		a.appFontFamily.Get()
+		a.appFontSize.Get()
 		a.applyTheme()
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background),
-		s.TextColor(s.Palette.Text), uiFont).Children(func() {
+		s.TextColor(s.Palette.Text), a.reactiveApplicationFontStyle()).Children(func() {
 		a.settingsTitleBar()
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Start), s.Grow(1), s.MinHeight(0),
 			s.Padding(24), s.Gap(24)).Children(func() {
@@ -880,19 +901,28 @@ func (a *app) settingsGeneralPage() {
 			},
 		},
 	)()
-	a.settingsSection(uiT463, uiT464,
+	a.settingsSection(uiT1264, uiT1265,
 		settingsRowView{
 			label:       uiT126,
-			description: uiT491,
+			description: uiT1266,
 			control: func() {
-				ui.TextInput(f.fontFamily).Style(s.Width(280), s.Height(32))
+				ui.TextInput(f.appFontFamily).Label(uiT126).Style(s.Width(280), s.Height(32))
 			},
 		},
 		settingsRowView{
 			label:       uiT127,
-			description: uiT492,
+			description: uiT1267,
 			control: func() {
-				ui.TextInput(f.fontSize).Style(s.Width(110), s.Height(32))
+				ui.TextInput(f.appFontSize).Label(uiT127).Style(s.Width(110), s.Height(32))
+			},
+		},
+	)()
+	a.settingsSection(uiT1268, uiT1269,
+		settingsRowView{
+			label:       uiT1270,
+			description: uiT1271,
+			control: func() {
+				a.outlineButton(uiT1272, updater.CheckForUpdates)
 			},
 		},
 	)()
@@ -905,6 +935,22 @@ func (a *app) settingsTerminalPage() {
 	ui.Dynamic(func() {
 		a.settingsTerminalThemeSection()
 	})
+	a.settingsSection(uiT463, uiT464,
+		settingsRowView{
+			label:       uiT126,
+			description: uiT491,
+			control: func() {
+				ui.TextInput(f.fontFamily).Label(uiT126).Style(s.Width(280), s.Height(32))
+			},
+		},
+		settingsRowView{
+			label:       uiT127,
+			description: uiT492,
+			control: func() {
+				ui.TextInput(f.fontSize).Label(uiT127).Style(s.Width(110), s.Height(32))
+			},
+		},
+	)()
 	a.settingsSection(uiT465, uiT466,
 		settingsRowView{
 			label:       uiT265,
@@ -1148,6 +1194,13 @@ func (a *app) settingsSecurityPage() {
 			description: uiT506,
 			control:     func() { ui.Switch(f.history, "") },
 		},
+		settingsRowView{
+			label:       uiT1255,
+			description: uiT1256,
+			control: func() {
+				ui.TextInput(f.historyMax).Style(s.Width(110), s.Height(32))
+			},
+		},
 	)()
 }
 
@@ -1225,6 +1278,8 @@ func (a *app) resetSettings() {
 		return
 	}
 	a.commitSettingsAppearance(s.ThemePreset, s.Dark)
+	a.appFontFamily.Set(s.AppFontFamily)
+	a.appFontSize.Set(s.AppFontSize)
 	a.terminalThemeSettings.Set(s.TerminalTheme)
 	a.reduceMotion.Set(s.ReduceMotion)
 	a.sideW.Set(s.SideWidth)

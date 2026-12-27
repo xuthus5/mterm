@@ -96,7 +96,8 @@
 | 小标题 | `Noto Sans CJK SC` | `13` | Semibold |
 | 页面标题 | `Noto Sans CJK SC` | `15` | Semibold |
 | 空状态标题 | `Noto Sans CJK SC` | `24` | Semibold |
-| 终端 | 默认 `Consolas,'Courier New','Droid Sans Mono', monospace`，CJK 由系统字体回退 | 默认 `16`，用户可调 `8–40` | 用户可调 |
+| 应用字体 | 默认 `Noto Sans CJK SC, Noto Sans, Adwaita Sans, sans-serif`，用户可调；作用于应用界面、弹窗和 AI 工具坞 | 默认 `14`，用户可调 `8–32`；AI 默认正文按 `12` 归一 | 用户可调字体族与基础字号 |
+| 终端字体 | 默认 `Consolas,'Courier New','Droid Sans Mono', monospace`，用户可调；只作用于终端 | 默认 `16`，用户可调 `8–40` | 用户可调 |
 
 字体策略：
 

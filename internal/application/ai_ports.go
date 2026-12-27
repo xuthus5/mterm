@@ -47,18 +47,19 @@ const (
 
 // AssistantProviderStatus is the immutable status of one model provider.
 type AssistantProviderStatus struct {
-	ID              string
-	Name            string
-	Protocol        string
-	BaseURL         string
-	Model           string
-	Streaming       bool
-	TimeoutSecs     int
-	MaxOutput       int
-	MaxToolRounds   int
-	ModelConfigured bool
-	ConfigError     string
-	KeyConfigured   bool
+	ID                string
+	Name              string
+	Protocol          string
+	BaseURL           string
+	AllowInsecureHTTP bool
+	Model             string
+	Streaming         bool
+	TimeoutSecs       int
+	MaxOutput         int
+	MaxToolRounds     int
+	ModelConfigured   bool
+	ConfigError       string
+	KeyConfigured     bool
 }
 
 // AssistantStatus is the immutable status shown for the built-in model
@@ -111,16 +112,17 @@ const (
 // AssistantModelRequest is one model-service request. APIKey is populated from
 // the secret store at call time and must never be persisted or logged.
 type AssistantModelRequest struct {
-	ProviderID   string
-	ProviderName string
-	Protocol     string
-	BaseURL      string
-	Model        string
-	APIKey       string
-	Streaming    bool
-	Messages     []AssistantMessage
-	Tools        []ai.ToolSpec
-	MaxOutput    int
+	ProviderID        string
+	ProviderName      string
+	Protocol          string
+	BaseURL           string
+	AllowInsecureHTTP bool
+	Model             string
+	APIKey            string
+	Streaming         bool
+	Messages          []AssistantMessage
+	Tools             []ai.ToolSpec
+	MaxOutput         int
 }
 
 // AssistantModelResponse is the complete model turn after streaming deltas

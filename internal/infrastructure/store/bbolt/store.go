@@ -93,6 +93,10 @@ type Store struct {
 	mu       sync.Mutex
 	warnings []string
 	closed   atomic.Bool
+
+	historyMu          sync.Mutex
+	historyIndex       map[string]string
+	historyIndexLoaded bool
 }
 
 // Open opens or creates the bbolt database at path.

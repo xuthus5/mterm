@@ -37,8 +37,11 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          test -n "${MYGO_UPDATER_PRIVATE_KEY}" || { echo 'MYGO_UPDATER_PRIVATE_KEY secret is required' >&2; exit 1; }
           go tool mygo build -platform "linux/${ARCH}" -version "${VERSION}" -o dist
           src="dist/linux-${ARCH}"
           sh scripts/release-manifest.sh "${src}" "${VERSION}"
@@ -50,13 +53,17 @@ jobs:
           test -n "${rpm}"
           cp "${deb}" "artifact/mterm-${VERSION}-linux-${ARCH}.deb"
           cp "${rpm}" "artifact/mterm-${VERSION}-linux-${ARCH}.rpm"
+          test -f "${src}/update-linux-${ARCH}.json"
+          cp "${src}/update-linux-${ARCH}.json" artifact/
+          shopt -s nullglob
+          deltas=("${src}"/*.delta)
+          shopt -u nullglob
+          for delta in "${deltas[@]}"; do cp "${delta}" artifact/; done
+          if [ -f "${src}/install.sh" ]; then cp "${src}/install.sh" artifact/; fi
           (
             cd artifact
-            sha256sum \
-              "mterm-${VERSION}-linux-${ARCH}.tar.gz" \
-              "mterm-${VERSION}-linux-${ARCH}.deb" \
-              "mterm-${VERSION}-linux-${ARCH}.rpm" \
-              > "mterm-${VERSION}-linux-${ARCH}-SHA256SUMS"
+            find . -maxdepth 1 -type f ! -name '*SHA256SUMS' -printf '%f\n' | sort |
+              while IFS= read -r file; do sha256sum "${file}"; done > "mterm-${VERSION}-linux-${ARCH}-SHA256SUMS"
             sha256sum -c "mterm-${VERSION}-linux-${ARCH}-SHA256SUMS"
           )
           ls -lh artifact
@@ -88,8 +95,11 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:MYGO_UPDATER_PRIVATE_KEY)) { throw 'MYGO_UPDATER_PRIVATE_KEY secret is required' }
           go tool mygo build -platform "windows/${env:ARCH}" -version "${env:VERSION}" -o dist
           if ($LASTEXITCODE -ne 0) { throw "go tool mygo build failed with exit code $LASTEXITCODE" }
           $src = "dist\windows-${env:ARCH}"
@@ -100,6 +110,16 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path 'artifact' | Out-Null
           Copy-Item -LiteralPath (Join-Path $src $installerName) -Destination (Join-Path 'artifact' "mterm-${env:VERSION}-windows-${env:ARCH}-setup.exe")
+          foreach ($name in @("mterm-${env:VERSION}-windows-${env:ARCH}.tar.gz", "update-windows-${env:ARCH}.json")) {
+            $file = Join-Path $src $name
+            if (-not (Test-Path -LiteralPath $file)) { throw "Missing signed update artifact: $file" }
+            Copy-Item -LiteralPath $file -Destination (Join-Path 'artifact' $name)
+          }
+          Get-ChildItem -LiteralPath $src -Filter '*.delta' -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'artifact' $_.Name)
+          }
+          $installScript = Join-Path $src 'install.ps1'
+          if (Test-Path -LiteralPath $installScript) { Copy-Item -LiteralPath $installScript -Destination 'artifact' }
           Get-ChildItem -LiteralPath $src | Format-Table Name, Length
       - name: Create portable archive and checksums
         shell: powershell
@@ -171,8 +191,11 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          test -n "${MYGO_UPDATER_PRIVATE_KEY}" || { echo 'MYGO_UPDATER_PRIVATE_KEY secret is required' >&2; exit 1; }
           go tool mygo build -platform "darwin/${ARCH}" -version "${VERSION}" -o dist
           src="dist/darwin-${ARCH}"
           test -d "${src}/mterm.app"
@@ -183,12 +206,19 @@ jobs:
           mkdir -p artifact
           cp "${dmgs[0]}" "artifact/mterm-${VERSION}-darwin-${ARCH}.dmg"
           ditto -c -k --sequesterRsrc --keepParent "${src}/mterm.app" "artifact/mterm-${VERSION}-darwin-${ARCH}.app.zip"
+          test -f "${src}/mterm-${VERSION}-darwin-${ARCH}.tar.gz"
+          test -f "${src}/update-darwin-${ARCH}.json"
+          cp "${src}/mterm-${VERSION}-darwin-${ARCH}.tar.gz" artifact/
+          cp "${src}/update-darwin-${ARCH}.json" artifact/
+          shopt -s nullglob
+          deltas=("${src}"/*.delta)
+          shopt -u nullglob
+          for delta in "${deltas[@]}"; do cp "${delta}" artifact/; done
+          if [ -f "${src}/install.sh" ]; then cp "${src}/install.sh" artifact/; fi
           (
             cd artifact
-            shasum -a 256 \
-              "mterm-${VERSION}-darwin-${ARCH}.dmg" \
-              "mterm-${VERSION}-darwin-${ARCH}.app.zip" \
-              > "mterm-${VERSION}-darwin-${ARCH}-SHA256SUMS"
+            find . -maxdepth 1 -type f ! -name '*SHA256SUMS' -print | sort |
+              while IFS= read -r file; do shasum -a 256 "${file}"; done > "mterm-${VERSION}-darwin-${ARCH}-SHA256SUMS"
             shasum -a 256 -c "mterm-${VERSION}-darwin-${ARCH}-SHA256SUMS"
           )
           ls -lh artifact

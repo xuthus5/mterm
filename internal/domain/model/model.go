@@ -111,6 +111,8 @@ type Settings struct {
 	FilePanelWidth   float32 `json:"filePanelWidth,omitempty"`
 	Collapsed        bool    `json:"collapsed"`
 	Nav              int     `json:"nav"`
+	AppFontFamily    string  `json:"appFontFamily"`
+	AppFontSize      float32 `json:"appFontSize"`
 	FontFamily       string  `json:"fontFamily"`
 	FontSize         float32 `json:"fontSize"`
 	LocalShell       string  `json:"localShell,omitempty"`
@@ -136,6 +138,7 @@ type Settings struct {
 	KeepaliveFails        int                   `json:"keepaliveFails"`
 	AgentForwarding       bool                  `json:"agentForwarding"`
 	HistoryEnabled        bool                  `json:"historyEnabled"`
+	HistoryMaxEntries     int                   `json:"historyMaxEntries"`
 	ReduceMotion          bool                  `json:"reduceMotion"`
 	CloseBehavior         string                `json:"closeBehavior"`
 	TerminalTheme         TerminalThemeSettings `json:"terminalTheme,omitempty"`
@@ -249,8 +252,17 @@ const (
 )
 
 const (
-	// DefaultTerminalFontFamily is the default terminal font stack used for
-	// new installations and reset settings.
+	// DefaultAppFontFamily is the default application UI font stack.
+	DefaultAppFontFamily = "Noto Sans CJK SC, Noto Sans, Adwaita Sans, sans-serif"
+	// DefaultAppFontSize is the default application UI font size in DIPs.
+	DefaultAppFontSize = 14
+	// MinAppFontSize is the smallest supported application UI font size.
+	MinAppFontSize = 8
+	// MaxAppFontSize is the largest supported application UI font size.
+	MaxAppFontSize = 32
+
+	// DefaultTerminalFontFamily is the default font stack used by terminals
+	// for new installations and reset settings.
 	DefaultTerminalFontFamily = "Consolas,'Courier New','Droid Sans Mono', monospace"
 	// DefaultTerminalFontSize is the default terminal font size in DIPs.
 	DefaultTerminalFontSize = 16
@@ -258,6 +270,13 @@ const (
 	terminalConfigVersion    = 2
 	legacyTerminalFontFamily = "JetBrains Mono"
 	legacyTerminalFontSize   = 13
+)
+
+const (
+	// HistoryDefaultMaxEntries is the default number of commands kept.
+	HistoryDefaultMaxEntries = 1000
+	// HistoryMaxEntries is the hard upper bound for the history setting.
+	HistoryMaxEntries = 10000
 )
 
 // DefaultSettings returns the settings a new install starts with.
@@ -268,6 +287,8 @@ func DefaultSettings() Settings {
 		SideWidth:             240,
 		FilePanelWidth:        360,
 		Nav:                   1,
+		AppFontFamily:         DefaultAppFontFamily,
+		AppFontSize:           DefaultAppFontSize,
 		FontFamily:            DefaultTerminalFontFamily,
 		FontSize:              DefaultTerminalFontSize,
 		LocalShell:            "",
@@ -291,6 +312,7 @@ func DefaultSettings() Settings {
 		KeepaliveFails:        3,
 		AgentForwarding:       false,
 		HistoryEnabled:        false,
+		HistoryMaxEntries:     HistoryDefaultMaxEntries,
 		ReduceMotion:          false,
 		CloseBehavior:         CloseBehaviorQuit,
 		TerminalTheme:         TerminalThemeSettings{Mode: TerminalThemeFollowApp},

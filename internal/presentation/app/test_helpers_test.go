@@ -158,6 +158,9 @@ func newHarnessAppWithTerminalPort(t *testing.T, terminalPort application.Termin
 			}()
 			mainQueue.wait(done)
 		}
+		if a.services != nil && a.services.History != nil {
+			a.services.History.Close()
+		}
 		mainQueue.pump()
 	})
 	return a, h

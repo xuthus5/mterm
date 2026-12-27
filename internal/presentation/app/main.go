@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/plugins/updater"
 	s "github.com/egoist/mygo/style"
 	mygotransfer "github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -103,7 +105,7 @@ const defaultHostAuth model.AuthMode = model.AuthPassword
 type app struct {
 	services               *application.Services
 	terminalPort           application.TerminalPort
-	commandCapture         func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	commandCapture         func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser
 	runOnMain              func(func())
 	buildInfo              buildinfo.Info
 	openURL                func(string)
@@ -126,6 +128,8 @@ type app struct {
 	expanded               *ui.Set[string]
 	dark                   *ui.Signal[bool]
 	appTheme               *ui.Signal[string]
+	appFontFamily          *ui.Signal[string]
+	appFontSize            *ui.Signal[float32]
 	terminalThemeSettings  *ui.Signal[model.TerminalThemeSettings]
 	reduceMotion           *ui.Signal[bool]
 	appearanceBefore       settingsAppearanceSnapshot
@@ -249,9 +253,10 @@ type app struct {
 	macroGroupDeleteID     string
 	macroGroupDeleteMacros *ui.Signal[bool]
 	macroKeys              map[ui.KeyShortcut]model.Macro
-	historyOpen            *ui.Signal[bool]
 	historyQuery           *ui.Signal[string]
 	historyEntries         *ui.Signal[[]model.HistoryEntry]
+	historyHost            string
+	historyDockOpen        map[string]bool
 	keyVault               *keyVaultState
 	filePanelW             *ui.Signal[float32]
 	filePanels             map[string]*filePanel
@@ -374,6 +379,8 @@ func newApp() *app {
 		expanded:               ui.NewSet[string](),
 		dark:                   ui.NewSignal(false),
 		appTheme:               ui.NewSignal(model.ThemePresetNewYork),
+		appFontFamily:          ui.NewSignal(model.DefaultAppFontFamily),
+		appFontSize:            ui.NewSignal(float32(model.DefaultAppFontSize)),
 		terminalThemeSettings:  ui.NewSignal(model.TerminalThemeSettings{Mode: model.TerminalThemeFollowApp}),
 		reduceMotion:           ui.NewSignal(false),
 		winW:                   ui.NewSignal[float32](1380),
@@ -463,9 +470,9 @@ func newApp() *app {
 		macroGroupDeleteOpen:   ui.NewSignal(false),
 		macroGroupDeleteMacros: ui.NewSignal(false),
 		macroKeys:              map[ui.KeyShortcut]model.Macro{},
-		historyOpen:            ui.NewSignal(false),
 		historyQuery:           ui.NewSignal(""),
 		historyEntries:         ui.NewSignalFunc([]model.HistoryEntry(nil), func(a, b []model.HistoryEntry) bool { return reflect.DeepEqual(a, b) }),
+		historyDockOpen:        map[string]bool{},
 		keyVault:               newKeyVaultState(),
 		filePanelW:             ui.NewSignal[float32](360),
 		filePanels:             map[string]*filePanel{},
@@ -1082,6 +1089,7 @@ func (a *app) openHostKey(key string, reconnect bool) {
 					tabs[i].paneIdx = j
 					a.tabs.Set(tabs)
 					a.tabIdx.Set(i)
+					a.refreshVisibleHistory()
 					if reconnect {
 						a.reconnectDisconnectedPane(paneKey)
 					}
@@ -1103,6 +1111,7 @@ func (a *app) openHostKey(key string, reconnect bool) {
 			a.tabIdx.Set(i)
 			a.tabScroll.ScrollTo(float32(i)*tabStep, 0)
 			a.persistSessions()
+			a.refreshVisibleHistory()
 			active := t.activePane()
 			if reconnect {
 				a.reconnectDisconnectedPane(active)
@@ -1127,6 +1136,7 @@ func (a *app) openHostKey(key string, reconnect bool) {
 	a.titleRev.Set(a.titleRev.Peek() + 1)
 	a.tabIdx.Set(len(next) - 1)
 	a.tabScroll.ScrollTo(float32(len(next)-1)*tabStep, 0)
+	a.refreshVisibleHistory()
 	a.startConnect(key)
 }
 
@@ -1188,6 +1198,7 @@ func (a *app) closeTab(i int) {
 		a.tabIdx.Set(len(next) - 1)
 	}
 	a.persistSessions()
+	a.refreshVisibleHistory()
 }
 
 func tabOf(key string) string {
@@ -1250,6 +1261,7 @@ func (a *app) setActivePane(key string) {
 		tabs[i].paneIdx = index
 		a.tabs.Set(tabs)
 		a.selected.Set(tabKey)
+		a.refreshVisibleHistory()
 		if term := a.terminal(key); term != nil {
 			term.Focus()
 		}
@@ -1304,6 +1316,7 @@ func (a *app) closePane(key string) {
 		a.tabs.Set(tabs)
 		a.titleRev.Set(a.titleRev.Peek() + 1)
 		a.rev.Set(a.rev.Peek() + 1)
+		a.refreshVisibleHistory()
 		if term := a.terminal(tabs[i].activePane()); term != nil {
 			term.Focus()
 		}
@@ -1439,9 +1452,7 @@ func (a *app) recordTerminalCommand(key, command string) {
 		return
 	}
 	tabKey, _ := pane.Parse(key)
-	if _, _, err := a.services.History.Record(model.HistoryEntry{HostID: tabKey, Command: command, Source: "terminal"}); err != nil {
-		log.Printf("record history: %v", err)
-	}
+	a.services.History.Enqueue(model.HistoryEntry{HostID: tabKey, Command: command, Source: "terminal"})
 }
 
 func (a *app) scheduleReconnect(key string) {
@@ -1757,7 +1768,32 @@ func (a *app) termSize() (int, int) {
 // ---------------------------------------------------------------- styles
 
 func (a *app) theme() *ui.Theme {
-	return theme.ResolveAppTheme(a.appTheme.Peek(), a.dark.Peek()).Theme
+	return a.appThemeResolution().Theme
+}
+
+func (a *app) applicationFont() (string, float32) {
+	family := model.DefaultAppFontFamily
+	if a.appFontFamily != nil {
+		if configured := strings.TrimSpace(a.appFontFamily.Peek()); configured != "" {
+			family = configured
+		}
+	}
+	size := float32(model.DefaultAppFontSize)
+	if a.appFontSize != nil {
+		if configured := a.appFontSize.Peek(); configured >= model.MinAppFontSize && configured <= model.MaxAppFontSize {
+			size = configured
+		}
+	}
+	return family, size
+}
+
+func (a *app) reactiveApplicationFontStyle() s.Attr {
+	return s.Dynamic(func() s.Attr {
+		a.appFontFamily.Get()
+		a.appFontSize.Get()
+		family, size := a.applicationFont()
+		return s.Of(s.Font(family), s.FontSize(size))
+	})
 }
 
 func (a *app) terminalTheme() *terminal.Theme {
@@ -1772,7 +1808,15 @@ func (a *app) terminalTheme() *terminal.Theme {
 }
 
 func (a *app) appThemeResolution() theme.AppThemeResolution {
-	return theme.ResolveAppTheme(a.appTheme.Peek(), a.dark.Peek())
+	resolved := theme.ResolveAppTheme(a.appTheme.Peek(), a.dark.Peek())
+	th := *resolved.Theme
+	family, size := a.applicationFont()
+	if family != model.DefaultAppFontFamily {
+		th.Font = family
+	}
+	th.FontSize = size
+	resolved.Theme = &th
+	return resolved
 }
 
 func (a *app) appTokens() theme.AppTokens {
@@ -1875,10 +1919,10 @@ func themeBackgroundHex(c s.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 
-var (
-	uiFont = s.Font("Noto Sans CJK SC, Noto Sans, Adwaita Sans, sans-serif")
+const monoFontFamily = "JetBrains Mono, Noto Sans Mono CJK SC, DejaVu Sans Mono, monospace"
 
-	rootStyle = s.Of(uiFont, s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.TextColor(s.Palette.Text))
+var (
+	rootStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.TextColor(s.Palette.Text))
 	topStyle  = s.Of(s.Width(s.Fill), s.Height(38), s.Direction(s.Horizontal), s.Align(s.Stretch),
 		s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border))
 	sideStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface),
@@ -1887,7 +1931,7 @@ var (
 	muted12 = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	bold13  = s.Of(s.FontSize(13), s.FontWeight(s.Semibold))
 	bold14  = s.Of(s.FontSize(14), s.FontWeight(s.Semibold))
-	mono    = s.Font("JetBrains Mono, Noto Sans Mono CJK SC, DejaVu Sans Mono, monospace")
+	mono    = s.Font(monoFontFamily)
 )
 
 func (a *app) dialogStyle(width float32) s.Attr {
@@ -2248,7 +2292,7 @@ func (a *app) tabListButton() {
 		}
 		for i, t := range tabs {
 			i, t := i, t
-			m.Item(t.title).Checked(i == a.tabIdx.Peek()).OnClick(func() { a.tabIdx.Set(i) })
+			m.Item(t.title).Checked(i == a.tabIdx.Peek()).OnClick(func() { a.selectTab(i) })
 		}
 		m.Separator()
 		m.Item(uiT070).OnClick(func() { a.closeAllTabs() })
@@ -2423,6 +2467,7 @@ func (a *app) closeOtherTabs(key string) {
 	a.tabIdx.Set(0)
 	a.selected.Set(next[0].key)
 	a.persistSessions()
+	a.refreshVisibleHistory()
 }
 
 func (a *app) closeAllTabs() {
@@ -3634,9 +3679,11 @@ func (a *app) view(win *mygo.Window) {
 	ui.Dynamic(func() {
 		a.appTheme.Get()
 		a.dark.Get()
+		a.appFontFamily.Get()
+		a.appFontSize.Get()
 		a.applyTheme()
 	})
-	ui.Column().Style(rootStyle).Children(func() {
+	ui.Column().Style(rootStyle, a.reactiveApplicationFontStyle()).Children(func() {
 		a.topBar(win)
 		ui.Show(func() bool { return a.collapsed.Get() }, func() {
 			a.workspace()
@@ -3669,7 +3716,6 @@ func (a *app) view(win *mygo.Window) {
 	a.macroGroupManagerDialog()
 	a.macroGroupDeleteDialog()
 	a.macroConfirmDialog()
-	a.historyDialog()
 	a.tunnelDeleteDialog()
 	a.tunnelStartConfirmDialog()
 	a.filePanelDialog()
@@ -3719,7 +3765,7 @@ type Dependencies struct {
 	Services            *application.Services
 	TerminalPort        application.TerminalPort
 	TerminalPortFactory func() application.TerminalPort
-	CommandCapture      func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	CommandCapture      func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser
 	SessionMarker       application.SessionRunMarker
 	BuildInfo           buildinfo.Info
 }
@@ -3751,6 +3797,7 @@ func Run(factory DependencyFactory) error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
+	configureUpdater()
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		a.onMain(func() {
 			a.showMainWindow()
@@ -3876,9 +3923,37 @@ func Run(factory DependencyFactory) error {
 			if c := a.connections(); c != nil {
 				c.CloseAll()
 			}
+			if a.services != nil && a.services.History != nil {
+				a.services.History.Close()
+			}
 		})
 	})
 	return mygo.App.Run()
+}
+
+func configureUpdater() {
+	mygo.Use(updater.New(updater.Options{Language: "zh-Hans"}))
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "mterm", Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleAbout},
+			updater.MenuItem(),
+			mygo.Separator(),
+			{Role: mygo.RoleServices},
+			mygo.Separator(),
+			{Role: mygo.RoleHide},
+			{Role: mygo.RoleHideOthers},
+			{Role: mygo.RoleUnhide},
+			mygo.Separator(),
+			{Role: mygo.RoleQuit},
+		}},
+		{Role: mygo.RoleFileMenu},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleViewMenu},
+		{Role: mygo.RoleWindowMenu},
+	}))
 }
 
 func (a *app) applyDependencies(deps Dependencies) {
@@ -3942,6 +4017,8 @@ func (a *app) initState() error {
 	}
 	a.appTheme.Set(s.ThemePreset)
 	a.dark.Set(s.Dark)
+	a.appFontFamily.Set(s.AppFontFamily)
+	a.appFontSize.Set(s.AppFontSize)
 	a.terminalThemeSettings.Set(s.TerminalTheme)
 	a.reduceMotion.Set(s.ReduceMotion)
 	if resolved := a.appThemeResolution(); len(resolved.Warnings) > 0 {

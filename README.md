@@ -9,7 +9,7 @@ mterm 是一个基于 [MyGo](https://github.com/egoist/mygo) 的原生跨平台 
 
 项目使用 Go 编写，界面由 MyGo 原生渲染，不依赖 WebView 或 Electron；所有桌面端构建均不依赖 cgo。
 
-> 当前版本为 `0.1.0`，仍在持续迭代。欢迎通过 [Issues](https://github.com/xuthus5/mterm/issues) 反馈问题和建议。
+> 当前版本为 `0.0.1`，仍在持续迭代。欢迎通过 [Issues](https://github.com/xuthus5/mterm/issues) 反馈问题和建议。
 
 ## 功能特性
 
@@ -24,6 +24,7 @@ mterm 是一个基于 [MyGo](https://github.com/egoist/mygo) 的原生跨平台 
 - **MCP Server**：内嵌 Streamable HTTP MCP 服务（默认仅回环地址），支持 Bearer/匿名认证、只读/审批/YOLO 策略、全局审批、硬安全边界和脱敏审计。
 - **stdio bridge**：`mterm-mcp` 通过受保护本地 IPC 连接运行中的 mterm，不直接访问数据库或 SSH。
 - **内置 AI 会话助手**：支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 四类协议，均支持流式与非流式响应；支持多提供商与工具调用。
+- **签名自动更新**：集成 MyGo updater 插件，默认每日后台检查稳定版本；安装包、更新清单和增量包均带 Ed25519 签名，并提供原生更新窗口与手动检查入口。
 - **本地优先存储**：唯一结构化存储为 bbolt 数据库 `mterm.db`，不读取或迁移旧 JSON 配置。
 
 ## 平台支持
@@ -116,6 +117,8 @@ sh scripts/ci-local.sh
 - 支持 `openai-chat`、`openai-responses`、`anthropic`、`gemini` 四类协议，分别配置 Base URL、模型、流式开关、超时、输出上限和工具轮数。
 - API Key 直接写入 bbolt `credentials` bucket，不写入设置 JSON，也不使用系统钥匙串。
 - 在会话工具坞中切换当前提供商；运行中的回合使用开始时捕获的提供商，切换在下一条消息生效。
+- AI 回复按 GitHub 风格 Markdown 实时渲染，标题、列表、表格、链接和代码块直接呈现；每条完整回复右上角提供复制按钮，复制内容始终是渲染前的 Markdown 原文。
+- 应用字体在“设置 → 通用 → 应用字体”中独立配置，作用于应用界面、弹窗和 AI 工具坞；终端字体在“设置 → 终端 → 终端字体”中单独配置，二者互不影响。
 - 终端选区、日志缓冲区与命令历史默认不会发送给模型，必须由用户显式采集或引用。
 - 所有模型工具调用统一经过 MCP 的策略、审批、硬安全边界与审计。
 
@@ -151,6 +154,7 @@ third_party/mygo/  MyGo 框架源码（仅通过 go.mod replace 引入）
 | 文档 | 说明 |
 |---|---|
 | [`docs/ai-mcp-design.md`](docs/ai-mcp-design.md) | MCP Server、安全策略、审批、审计与 AI 助手设计 |
+| [`docs/auto-updates.md`](docs/auto-updates.md) | MyGo 签名自动更新、运行入口与发布流程 |
 | [`docs/ears-ai-mcp.md`](docs/ears-ai-mcp.md) | AI / MCP / 会话助手 EARS 任务清单与验证证据 |
 | [`docs/theme-system-design.md`](docs/theme-system-design.md) | 应用框架主题与终端主题系统设计方案 |
 | [`docs/ears-theme-system.md`](docs/ears-theme-system.md) | 应用框架主题与终端主题 EARS 任务清单与验证证据 |

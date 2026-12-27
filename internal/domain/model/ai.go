@@ -88,15 +88,16 @@ type AssistantSettings struct {
 // Streaming is a pointer so an omitted old value defaults to true while an
 // explicit false is preserved.
 type AssistantProviderProfile struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Protocol      string `json:"protocol"`
-	BaseURL       string `json:"baseUrl"`
-	Model         string `json:"model"`
-	Streaming     *bool  `json:"streaming,omitempty"`
-	TimeoutSecs   int    `json:"timeoutSecs"`
-	MaxOutput     int    `json:"maxOutput"`
-	MaxToolRounds int    `json:"maxToolRounds"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Protocol          string `json:"protocol"`
+	BaseURL           string `json:"baseUrl"`
+	AllowInsecureHTTP bool   `json:"allowInsecureHttp,omitempty"`
+	Model             string `json:"model"`
+	Streaming         *bool  `json:"streaming,omitempty"`
+	TimeoutSecs       int    `json:"timeoutSecs"`
+	MaxOutput         int    `json:"maxOutput"`
+	MaxToolRounds     int    `json:"maxToolRounds"`
 }
 
 func DefaultAssistantSettings() AssistantSettings {
@@ -241,7 +242,7 @@ func NormalizeAssistantSettings(v AssistantSettings) (AssistantSettings, []strin
 		p.BaseURL = strings.TrimSpace(p.BaseURL)
 		if p.BaseURL == "" {
 			p.BaseURL = defaultAssistantBaseURL(p.Protocol)
-		} else if ValidateAssistantModelBaseURL(p.BaseURL) != nil {
+		} else if ValidateAssistantModelBaseURL(p.BaseURL, p.AllowInsecureHTTP) != nil {
 			p.BaseURL = defaultAssistantBaseURL(p.Protocol)
 			warn("模型服务地址")
 		}
@@ -328,7 +329,7 @@ func ValidateAssistantProviderProfile(v AssistantProviderProfile) error {
 	if len(strings.TrimSpace(v.BaseURL)) > maxAssistantBaseURLBytes {
 		return errors.New("模型服务地址过长")
 	}
-	if err := ValidateAssistantModelBaseURL(v.BaseURL); err != nil {
+	if err := ValidateAssistantModelBaseURL(v.BaseURL, v.AllowInsecureHTTP); err != nil {
 		return err
 	}
 	modelName := strings.TrimSpace(v.Model)
@@ -380,10 +381,11 @@ func defaultAssistantBaseURL(protocol string) string {
 	}
 }
 
-// ValidateAssistantModelBaseURL only permits HTTPS, or HTTP to a loopback
-// address for local model servers such as Ollama/LM Studio. Query strings,
-// fragments and userinfo are rejected so credentials cannot leak into URLs.
-func ValidateAssistantModelBaseURL(raw string) error {
+// ValidateAssistantModelBaseURL permits HTTPS, or HTTP when either the host is
+// loopback or the provider explicitly allows insecure HTTP connections. Query
+// strings, fragments and userinfo are rejected so credentials cannot leak into
+// URLs. This policy does not weaken TLS certificate verification for HTTPS.
+func ValidateAssistantModelBaseURL(raw string, allowInsecureHTTP bool) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.ContainsFunc(raw, unicode.IsControl) {
 		return errors.New("模型服务地址为空或包含控制字符")
@@ -396,7 +398,7 @@ func ValidateAssistantModelBaseURL(raw string) error {
 	if scheme != "http" && scheme != "https" {
 		return errors.New("模型服务地址仅支持 http 或 https")
 	}
-	if scheme == "http" && !isModelLoopbackHost(u.Hostname()) {
+	if scheme == "http" && !allowInsecureHTTP && !isModelLoopbackHost(u.Hostname()) {
 		return errors.New("非 HTTPS 的模型服务地址仅允许 loopback 地址")
 	}
 	return nil

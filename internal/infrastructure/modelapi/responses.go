@@ -119,7 +119,7 @@ func defaultJSONObject(raw string) string {
 }
 
 func (r *Router) chatResponses(ctx context.Context, req application.AssistantModelRequest, onText func(string)) (application.AssistantModelResponse, error) {
-	if err := model.ValidateAssistantModelBaseURL(req.BaseURL); err != nil {
+	if err := model.ValidateAssistantModelBaseURL(req.BaseURL, req.AllowInsecureHTTP); err != nil {
 		return application.AssistantModelResponse{}, &application.ToolCallError{Code: ai.ErrCodeModelUnavailable, Message: err.Error()}
 	}
 	if strings.TrimSpace(req.Model) == "" {

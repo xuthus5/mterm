@@ -2,7 +2,11 @@
   "name": "mterm",
   "main": "./cmd/mterm",
   "identifier": "io.github.xuthus5.mterm",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "MyGo native cross-platform SSH workspace with SFTP, tunnels and MCP/AI assistant",
-  "icon": "resources/icon.png"
+  "icon": "resources/icon.png",
+  "updates": {
+    "publicKey": "W1wrywtq5YgVtVFEQ6EEyQ5401t5nWO6v6nFBGCx7u8=",
+    "github": "xuthus5/mterm"
+  }
 }

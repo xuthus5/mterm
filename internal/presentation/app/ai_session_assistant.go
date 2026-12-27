@@ -12,6 +12,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"mterm/internal/application"
 	"mterm/internal/domain/ai"
@@ -157,6 +158,8 @@ func (a *app) closeAIDock(key string) {
 			a.sessionDockMode[key] = "tunnel"
 		case a.filePanelOpenForKey(key):
 			a.sessionDockMode[key] = "files"
+		case a.historyDockOpen[key]:
+			a.sessionDockMode[key] = "history"
 		default:
 			delete(a.sessionDockMode, key)
 		}
@@ -177,6 +180,8 @@ func (a *app) closeAIDocks() {
 				a.sessionDockMode[key] = "tunnel"
 			case a.filePanelOpenForKey(key):
 				a.sessionDockMode[key] = "files"
+			case a.historyDockOpen[key]:
+				a.sessionDockMode[key] = "history"
 			default:
 				delete(a.sessionDockMode, key)
 			}
@@ -196,6 +201,7 @@ func (a *app) discardAIAssistantPane(key string) {
 	}
 	a.closeAIDock(key)
 	delete(a.aiDocks, key)
+	delete(a.historyDockOpen, key)
 	delete(a.sessionDockMode, key)
 	if a.services != nil && a.services.Assistant != nil {
 		a.services.Assistant.ResetConversation(key)
@@ -544,11 +550,101 @@ func (a *app) selectAssistantProviderFromDock(option string, state *aiAssistantS
 	state.notice.Set(uiT1107)
 }
 
-func aiDockButton(label string, fn func()) ui.Element {
-	return ui.Button(label).Label(label).Tooltip(label).Style(s.Of(s.Height(30), s.Padding(0, 10), s.Radius(4),
+type aiDockTypography struct {
+	family                     string
+	title, body, control, meta float32
+}
+
+func (a *app) aiDockTypography() aiDockTypography {
+	family, appSize := a.applicationFont()
+	body := max(float32(8), float32(12)*(appSize/model.DefaultAppFontSize))
+	body = float32(math.Round(float64(body)))
+	return aiDockTypography{
+		family:  family,
+		title:   body + 1,
+		body:    body,
+		control: body,
+		meta:    max(body-1, float32(8)),
+	}
+}
+
+func (typ aiDockTypography) style(size float32, attrs ...s.Attr) s.Attr {
+	all := make([]s.Attr, 0, len(attrs)+2)
+	all = append(all, s.Font(typ.family), s.FontSize(size))
+	all = append(all, attrs...)
+	return s.Of(all...)
+}
+
+func (typ aiDockTypography) buttonHeight() float32      { return max(float32(30), typ.control+16) }
+func (typ aiDockTypography) smallButtonHeight() float32 { return max(float32(24), typ.meta+12) }
+func (typ aiDockTypography) compactControlHeight() float32 {
+	return max(float32(28), typ.meta+14)
+}
+func (typ aiDockTypography) promptMinHeight() float32 { return max(float32(44), typ.control*2+16) }
+func (typ aiDockTypography) promptMaxHeight() float32 { return max(float32(130), typ.control*6) }
+func (typ aiDockTypography) compactScrollHeight() float32 {
+	return max(float32(54), typ.meta*3+18)
+}
+
+func (a *app) aiMarkdownOptions(typography aiDockTypography) *markdown.Options {
+	th := markdown.DefaultTheme(a.theme())
+	th.Font = typography.family
+	th.FontSize = typography.body
+	th.CodeFont = monoFontFamily
+	headingSizes := [6]float32{1.25, 1.15, 1.05, 1, 0.95, 0.9}
+	for index := range th.Headings {
+		th.Headings[index].Size = headingSizes[index]
+	}
+	return &markdown.Options{
+		Theme: th, PreserveLineBreaks: true,
+		Reveal: &markdown.Reveal{Unit: markdown.AtOnce},
+		CodeBlock: func(b *markdown.CodeBlockView) {
+			a.aiDockCodeBlock(b, typography)
+		},
+	}
+}
+
+func aiDockButton(label string, typography aiDockTypography, fn func()) ui.Element {
+	return ui.Button(label).Label(label).Tooltip(label).Style(s.Of(s.Height(typography.buttonHeight()), s.Padding(0, 10), s.Radius(4),
 		s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-		s.TextColor(s.Palette.TextMuted), s.FontSize(11), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.TextColor(s.Palette.TextMuted), typography.style(typography.control), s.NoShrink(true), s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)))).OnClick(fn)
+}
+
+func aiDockSmallButton(label string, typography aiDockTypography, fn func()) ui.Element {
+	return ui.Button(label).Label(label).Tooltip(label).Style(s.Of(s.Height(typography.smallButtonHeight()), s.Padding(0, 6), s.Radius(4),
+		s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.TextColor(s.Palette.TextMuted), typography.style(typography.meta), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)))).OnClick(fn)
+}
+
+func aiDockBanner(text string, color s.Color, icon *ui.SVG, typography aiDockTypography) {
+	if text == "" {
+		return
+	}
+	ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(10, 12),
+		s.Radius(8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(color)).Children(func() {
+		ui.Icon(icon).Style(iconStyle(14), s.TextColor(color))
+		ui.Text(text).Style(typography.style(typography.meta, s.TextColor(color), s.Grow(1), s.Wrap(true)))
+	})
+}
+
+func (a *app) aiDockCodeBlock(block *markdown.CodeBlockView, typography aiDockTypography) {
+	ui.Column().Style(s.Background(s.Palette.Text.Alpha(0.04)), s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border), s.Radius(6), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Padding(5, 8, 0, 8)).Children(func() {
+			if block.Language != "" {
+				ui.Text(block.Language).Unselectable().Style(typography.style(typography.meta, mono,
+					s.TextColor(s.Palette.TextMuted)))
+			}
+			ui.Spacer()
+			a.smallIconButton(iconCopy, uiT1262, func() {
+				a.writeClipboard(block.Code())
+				a.toast(uiT1263)
+			})
+		})
+		block.Body()
+	})
 }
 
 func aiChatRoleLabel(role string) string {
@@ -573,7 +669,12 @@ func aiChatRoleColor(role string) s.Color {
 	}
 }
 
-func (a *app) aiChatMessageCard(message application.AssistantMessage, streaming bool) {
+func (a *app) copyAIAssistantReply(content string) {
+	a.writeClipboard(content)
+	a.toast(uiT1261)
+}
+
+func (a *app) aiChatMessageCard(message application.AssistantMessage, typography aiDockTypography, md *markdown.Options) {
 	role := message.Role
 	if role == "" {
 		role = application.AssistantRoleAssistant
@@ -585,21 +686,27 @@ func (a *app) aiChatMessageCard(message application.AssistantMessage, streaming 
 	}
 	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8), s.Gap(3),
 		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(border), s.Radius(6)).Children(func() {
-		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
-			ui.Text(roleLabel).Style(s.Of(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(aiChatRoleColor(role))))
-			if role == application.AssistantRoleAssistant && (message.ProviderName != "" || message.Model != "") {
-				meta := message.ProviderName
-				if meta == "" {
-					meta = message.ProviderID
+		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(roleLabel).Style(typography.style(typography.control,
+					s.FontWeight(s.Semibold), s.TextColor(aiChatRoleColor(role))))
+				if role == application.AssistantRoleAssistant && (message.ProviderName != "" || message.Model != "") {
+					meta := message.ProviderName
+					if meta == "" {
+						meta = message.ProviderID
+					}
+					if message.Model != "" {
+						meta = fmt.Sprintf(uiT1097, meta, message.Model)
+					}
+					ui.Text(meta).Tooltip(meta).Style(listGrowCellStyle(1, 0,
+						typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
+				} else if role == application.AssistantRoleTool && message.Name != "" {
+					ui.Text(message.Name).Tooltip(message.Name).Style(listGrowCellStyle(1, 0,
+						typography.style(typography.meta, mono, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
 				}
-				if message.Model != "" {
-					meta = fmt.Sprintf(uiT1097, meta, message.Model)
-				}
-				ui.Text(meta).Tooltip(meta).Style(listGrowCellStyle(1, 0,
-					s.FontSize(9), s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
-			} else if role == application.AssistantRoleTool && message.Name != "" {
-				ui.Text(message.Name).Tooltip(message.Name).Style(listGrowCellStyle(1, 0,
-					mono, s.FontSize(9), s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
+			})
+			if role == application.AssistantRoleAssistant && message.Content != "" {
+				a.smallIconButton(iconCopy, uiT1260, func() { a.copyAIAssistantReply(message.Content) })
 			}
 		})
 		for _, call := range message.ToolCalls {
@@ -608,7 +715,7 @@ func (a *app) aiChatMessageCard(message application.AssistantMessage, streaming 
 			if len(args) > 400 {
 				args = args[:400] + "…"
 			}
-			ui.Text(callLabel + " " + args).Tooltip(call.Arguments).Style(s.Of(mono, s.FontSize(10),
+			ui.Text(callLabel + " " + args).Tooltip(call.Arguments).Style(typography.style(typography.meta, mono,
 				s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
 		}
 		if message.Content != "" {
@@ -617,67 +724,92 @@ func (a *app) aiChatMessageCard(message application.AssistantMessage, streaming 
 				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(110), s.Padding(6),
 					s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 					s.Radius(4)).Children(func() {
-					ui.Text(preview).Style(s.Of(mono, s.FontSize(10), s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
+					ui.Text(preview).Style(typography.style(typography.meta, mono,
+						s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
 				})
 				if truncated {
-					ui.Text(uiT1001).Style(s.Of(s.FontSize(9), s.TextColor(s.Palette.TextMuted)))
+					ui.Text(uiT1001).Style(typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))
 				}
+			} else if role == application.AssistantRoleAssistant {
+				markdown.View(message.Content, md)
 			} else {
-				content := message.Content
-				if streaming {
-					content += "▍"
-				}
-				ui.Text(content).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
+				ui.Text(message.Content).Style(typography.style(typography.body,
+					s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
 			}
-		} else if streaming {
-			ui.Text("▍").Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Text)))
 		}
 	})
 }
 
-func (a *app) aiAssistantMessagesView(state *aiAssistantState) {
-	ui.Dynamic(func() {
-		messages := state.messages.Get()
-		streamText := state.streamText.Get()
-		running := state.running.Get()
-		status := state.status.Get()
-		ui.ScrollView().Style(s.Grow(1), s.MinHeight(96), s.Width(s.Fill), s.Padding(6),
-			s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-			s.Radius(6)).TrackScroll(state.scroll).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6)).Children(func() {
-				if len(messages) == 0 && streamText == "" {
-					ui.Text(uiT1102).Style(muted12)
+func (a *app) aiStreamingMessageCard(state *aiAssistantState, typography aiDockTypography, md *markdown.Options) {
+	message := application.AssistantMessage{Role: application.AssistantRoleAssistant}
+	providerStatus := a.assistantStatus.Peek()
+	if provider, ok := aiAssistantProviderStatusByID(providerStatus, providerStatus.ActiveProviderID); ok {
+		message.ProviderID = provider.ID
+		message.ProviderName = provider.Name
+		message.Model = provider.Model
+	}
+	meta := message.ProviderName
+	if meta == "" {
+		meta = message.ProviderID
+	}
+	if message.Model != "" {
+		meta = fmt.Sprintf(uiT1097, meta, message.Model)
+	}
+	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8), s.Gap(3),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+			ui.Text(aiChatRoleLabel(application.AssistantRoleAssistant)).Style(typography.style(typography.control,
+				s.FontWeight(s.Semibold), s.TextColor(aiChatRoleColor(application.AssistantRoleAssistant))))
+			if meta != "" {
+				ui.Text(meta).Tooltip(meta).Style(listGrowCellStyle(1, 0,
+					typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
+			}
+		})
+		markdown.Stream(state.streamText, func() bool { return !state.running.Get() }, md)
+		ui.Show(func() bool { return state.running.Get() }, func() {
+			ui.Text("▍").Style(typography.style(typography.body, s.TextColor(s.Palette.Text)))
+		})
+	})
+}
+
+func (a *app) aiAssistantMessagesView(state *aiAssistantState, typography aiDockTypography, md *markdown.Options) {
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(96), s.Width(s.Fill), s.Padding(6),
+		s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Radius(6)).TrackScroll(state.scroll).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6)).Children(func() {
+			ui.Show(func() bool {
+				return len(state.messages.Get()) == 0 && state.streamText.Get() == "" && !state.running.Get()
+			}, func() {
+				ui.Text(uiT1102).Style(typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))
+			})
+			ui.Dynamic(func() {
+				for _, message := range state.messages.Get() {
+					a.aiChatMessageCard(message, typography, md)
 				}
-				for _, message := range messages {
-					a.aiChatMessageCard(message, false)
-				}
-				if streamText != "" {
-					streamingMessage := application.AssistantMessage{
-						Role: application.AssistantRoleAssistant, Content: streamText,
-					}
-					providerStatus := a.assistantStatus.Peek()
-					if provider, ok := aiAssistantProviderStatusByID(providerStatus, providerStatus.ActiveProviderID); ok {
-						streamingMessage.ProviderID = provider.ID
-						streamingMessage.ProviderName = provider.Name
-						streamingMessage.Model = provider.Model
-					}
-					a.aiChatMessageCard(streamingMessage, true)
-				}
+			})
+			ui.Show(func() bool {
+				return state.streamText.Get() != "" || state.running.Get()
+			}, func() {
+				a.aiStreamingMessageCard(state, typography, md)
+			})
+			ui.Dynamic(func() {
+				running := state.running.Get()
+				status := state.status.Get()
 				if running && status != "" {
-					ui.Text(status).Tooltip(status).Style(s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted),
-						s.Wrap(true), s.MinWidth(0)))
+					ui.Text(status).Tooltip(status).Style(typography.style(typography.meta,
+						s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
 				}
 			})
 		})
 	})
 }
 
-func (a *app) aiAssistantProviderBar(state *aiAssistantState) {
+func (a *app) aiAssistantProviderBar(state *aiAssistantState, typography aiDockTypography) {
 	ui.Dynamic(func() {
 		status := a.assistantStatus.Get()
 		options, _ := assistantProviderOptions(status.Providers)
 		if len(options) == 0 {
-			ui.Text(uiT1098).Style(muted12)
+			ui.Text(uiT1098).Style(typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))
 			return
 		}
 		ui.Column().Style(s.Gap(3)).Children(func() {
@@ -691,12 +823,12 @@ func (a *app) aiAssistantProviderBar(state *aiAssistantState) {
 				}).
 				OnChange(func() {
 					a.selectAssistantProviderFromDock(a.assistantProviderPick.Peek(), state)
-				}).Style(s.Width(s.Fill), s.Height(30), s.FontSize(11))
+				}).Style(typography.style(typography.control, s.Width(s.Fill), s.Height(typography.buttonHeight())))
 		})
 	})
 }
 
-func (a *app) aiAssistantContextCard(key string, tab tabItem, state *aiAssistantState) {
+func (a *app) aiAssistantContextCard(key string, tab tabItem, state *aiAssistantState, typography aiDockTypography) {
 	hosts := a.hosts.Get()
 	tabKey, _ := pane.Parse(key)
 	if tab.title == "" {
@@ -736,15 +868,15 @@ func (a *app) aiAssistantContextCard(key string, tab tabItem, state *aiAssistant
 	notice := state.notice.Get()
 	ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Gap(6), s.Background(s.Palette.Background),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
-		ui.Text(uiT995).Style(s.Of(s.FontSize(11), s.FontWeight(s.Semibold)))
+		ui.Text(uiT995).Style(typography.style(typography.control, s.FontWeight(s.Semibold)))
 		ui.Text(fmt.Sprintf(uiT999, tab.title)).Tooltip(tab.title).Style(
-			listCellStyle(s.Width(s.Fill), s.FontSize(10), s.TextColor(s.Palette.Text))).TooltipTruncated()
+			listCellStyle(s.Width(s.Fill), typography.style(typography.meta, s.TextColor(s.Palette.Text)))).TooltipTruncated()
 		ui.Text(fmt.Sprintf(uiT998, paneTitle)).Tooltip(paneTitle).Style(
-			listCellStyle(s.Width(s.Fill), s.FontSize(10), s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
+			listCellStyle(s.Width(s.Fill), typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
 		ui.Text(fmt.Sprintf(uiT997, targetLabel)).Tooltip(targetLabel).Style(
-			listCellStyle(s.Width(s.Fill), s.FontSize(10), s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
+			listCellStyle(s.Width(s.Fill), typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
 		ui.Column().Style(s.Gap(3)).Children(func() {
-			ui.Text(uiT977).Style(s.Of(s.FontSize(10), s.FontWeight(s.Medium)))
+			ui.Text(uiT977).Style(typography.style(typography.meta, s.FontWeight(s.Medium)))
 			ui.Select(state.targetOption, options).Label(uiT978).OnChange(func() {
 				selected := state.targetOption.Peek()
 				if host, ok := byOption[selected]; ok {
@@ -753,41 +885,44 @@ func (a *app) aiAssistantContextCard(key string, tab tabItem, state *aiAssistant
 				} else {
 					state.targetID = ""
 				}
-			}).Style(s.Width(s.Fill), s.Height(28), s.FontSize(10))
+			}).Style(typography.style(typography.meta, s.Width(s.Fill), s.Height(typography.compactControlHeight())))
 		})
-		ui.Text(uiT980).Style(s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
+		ui.Text(uiT980).Style(typography.style(typography.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-			aiProviderSmallButton(uiT981, func() { a.captureAIAssistantSelection(key, state) })
-			aiProviderSmallButton(uiT982, func() { a.referenceAIAssistantHistory(state) })
-			aiProviderSmallButton(uiT983, func() { a.clearAIAssistantContext(state) })
-			aiProviderSmallButton(uiT989, func() { a.copyAIAssistantContext(key, state) })
+			aiDockSmallButton(uiT981, typography, func() { a.captureAIAssistantSelection(key, state) })
+			aiDockSmallButton(uiT982, typography, func() { a.referenceAIAssistantHistory(state) })
+			aiDockSmallButton(uiT983, typography, func() { a.clearAIAssistantContext(state) })
+			aiDockSmallButton(uiT989, typography, func() { a.copyAIAssistantContext(key, state) })
 		})
 		if selection == "" && len(history) == 0 {
-			ui.Text(uiT984).Style(s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted)))
+			ui.Text(uiT984).Style(typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))
 		} else {
 			if selection != "" {
-				ui.Text(fmt.Sprintf(uiT1002, utf8.RuneCountInString(selection))).Style(mono, s.FontSize(9), s.TextColor(s.Palette.TextMuted))
-				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(54), s.Padding(4), s.Background(s.Palette.Surface),
+				ui.Text(fmt.Sprintf(uiT1002, utf8.RuneCountInString(selection))).Style(
+					typography.style(typography.meta, mono, s.TextColor(s.Palette.TextMuted)))
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(typography.compactScrollHeight()), s.Padding(4), s.Background(s.Palette.Surface),
 					s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(4)).Children(func() {
-					ui.Text(selection).Style(s.Of(mono, s.FontSize(9), s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
+					ui.Text(selection).Style(typography.style(typography.meta, mono,
+						s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
 				})
 			}
 			if len(history) > 0 {
-				ui.Text(fmt.Sprintf(uiT1003, len(history))).Style(mono, s.FontSize(9), s.TextColor(s.Palette.TextMuted))
-				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(54), s.Padding(4), s.Background(s.Palette.Surface),
+				ui.Text(fmt.Sprintf(uiT1003, len(history))).Style(
+					typography.style(typography.meta, mono, s.TextColor(s.Palette.TextMuted)))
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(typography.compactScrollHeight()), s.Padding(4), s.Background(s.Palette.Surface),
 					s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(4)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2)).Children(func() {
 						for _, command := range history {
 							ui.Text(command).Tooltip(command).Style(listCellStyle(s.Width(s.Fill),
-								s.MinWidth(0), mono, s.FontSize(9), s.TextColor(s.Palette.Text))).TooltipTruncated()
+								s.MinWidth(0), typography.style(typography.meta, mono, s.TextColor(s.Palette.Text)))).TooltipTruncated()
 						}
 					})
 				})
 			}
 		}
 		if notice != "" {
-			ui.Text(notice).Tooltip(notice).Style(listCellStyle(s.Width(s.Fill), s.FontSize(9),
-				s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
+			ui.Text(notice).Tooltip(notice).Style(listCellStyle(s.Width(s.Fill),
+				typography.style(typography.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
 		}
 	})
 }
@@ -798,44 +933,49 @@ func (a *app) aiAssistantPanel(key string) {
 		tab, _ := a.currentTabReactive()
 		status := a.aiStatus.Get()
 		errMsg := state.errMsg.Get()
+		a.appFontFamily.Get()
+		a.appFontSize.Get()
+		typography := a.aiDockTypography()
+		md := a.aiMarkdownOptions(typography)
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(8), s.Gap(6)).Children(func() {
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Icon(iconAI).Style(iconStyle(13), s.TextColor(s.Palette.Accent))
-				ui.Text(uiT973).Style(s.Of(s.FontSize(12), s.FontWeight(s.Semibold)))
+				ui.Text(uiT973).Style(typography.style(typography.title, s.FontWeight(s.Semibold)))
 				ui.Spacer()
 				if state.running.Get() {
-					ui.Text(uiT1099).Style(s.Of(s.FontSize(10), s.TextColor(s.Palette.Accent)))
+					ui.Text(uiT1099).Style(typography.style(typography.meta, s.TextColor(s.Palette.Accent)))
 				}
 			})
-			a.aiAssistantProviderBar(state)
+			a.aiAssistantProviderBar(state, typography)
 			switch {
 			case status.PolicyMode == model.AIPolicyYOLO && status.AuthMode == model.AIAuthAnonymous:
-				aiBanner(uiT903, s.Palette.Danger, iconShield)
+				aiDockBanner(uiT903, s.Palette.Danger, iconShield, typography)
 			case status.PolicyMode == model.AIPolicyYOLO:
-				aiBanner(uiT902, s.Palette.Warning, iconShield)
+				aiDockBanner(uiT902, s.Palette.Warning, iconShield, typography)
 			case status.AuthMode == model.AIAuthAnonymous:
-				aiBanner(uiT930, s.Palette.Warning, iconShield)
+				aiDockBanner(uiT930, s.Palette.Warning, iconShield, typography)
 			}
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(232)).Children(func() {
-				a.aiAssistantContextCard(key, tab, state)
+				a.aiAssistantContextCard(key, tab, state, typography)
 			})
-			a.aiAssistantMessagesView(state)
+			a.aiAssistantMessagesView(state, typography, md)
 			if errMsg != "" {
-				aiBanner(uiT1101+errMsg, s.Palette.Danger, iconShield)
+				aiDockBanner(uiT1101+errMsg, s.Palette.Danger, iconShield, typography)
 			}
 			ui.TextArea(state.prompt).Lines(2, 6).Placeholder(uiT1095).
 				OnSubmit(func() { a.sendAIAssistantMessage(key, state) }).
 				Label(uiT1095).
-				Style(s.Width(s.Fill), s.MinHeight(44), s.MaxHeight(130), s.FontSize(11))
+				Style(typography.style(typography.control, s.Width(s.Fill),
+					s.MinHeight(typography.promptMinHeight()), s.MaxHeight(typography.promptMaxHeight())))
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 				ui.PrimaryButton(uiT1092).Disabled(func() bool { return state.running.Get() }).
-					Style(s.Height(30), s.Padding(0, 12), s.FontSize(11)).
+					Style(typography.style(typography.control, s.Height(typography.buttonHeight()), s.Padding(0, 12))).
 					OnClick(func() { a.sendAIAssistantMessage(key, state) })
-				aiDockButton(uiT1093, func() { a.stopAIAssistantChat(state) }).
+				aiDockButton(uiT1093, typography, func() { a.stopAIAssistantChat(state) }).
 					Disabled(func() bool { return !state.running.Get() })
-				aiDockButton(uiT1094, func() { a.resetAIAssistantConversation(state) }).Tooltip(uiT1108)
+				aiDockButton(uiT1094, typography, func() { a.resetAIAssistantConversation(state) }).Tooltip(uiT1108)
 			})
-			ui.Text(uiT1001).Style(s.Of(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
+			ui.Text(uiT1001).Style(typography.style(typography.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
 		})
 	})
 }

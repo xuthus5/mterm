@@ -33,6 +33,8 @@ type settingsUIDTO struct {
 	FilePanelWidth float32 `json:"filePanelWidth"`
 	Collapsed      bool    `json:"collapsed"`
 	Nav            int     `json:"nav"`
+	AppFontFamily  string  `json:"appFontFamily"`
+	AppFontSize    float32 `json:"appFontSize"`
 	ReduceMotion   bool    `json:"reduceMotion"`
 	CloseBehavior  string  `json:"closeBehavior"`
 }
@@ -62,6 +64,7 @@ type settingsConnectionDTO struct {
 	KeepaliveFails    int    `json:"keepaliveFails"`
 	AgentForwarding   bool   `json:"agentForwarding"`
 	HistoryEnabled    bool   `json:"historyEnabled"`
+	HistoryMaxEntries int    `json:"historyMaxEntries"`
 	ConfirmCloseAll   bool   `json:"confirmCloseAll"`
 }
 
@@ -80,6 +83,7 @@ func defaultSettingsGroups() map[string]any {
 		settingsUI: settingsUIDTO{
 			ThemePreset: s.ThemePreset, Dark: s.Dark, SideWidth: s.SideWidth,
 			FilePanelWidth: s.FilePanelWidth, Collapsed: s.Collapsed, Nav: s.Nav,
+			AppFontFamily: s.AppFontFamily, AppFontSize: s.AppFontSize,
 			ReduceMotion: s.ReduceMotion, CloseBehavior: s.CloseBehavior,
 		},
 		settingsTerminal: settingsTerminalDTO{
@@ -93,7 +97,8 @@ func defaultSettingsGroups() map[string]any {
 			KeepaliveSecs: s.KeepaliveSecs, Reconnect: s.Reconnect, ConnectSecs: s.ConnectSecs,
 			ReconnectMax: s.ReconnectMax, ReconnectBaseSecs: s.ReconnectBaseSecs, ReconnectContent: s.ReconnectContent,
 			KeepaliveFails: s.KeepaliveFails, AgentForwarding: s.AgentForwarding,
-			HistoryEnabled: s.HistoryEnabled, ConfirmCloseAll: s.ConfirmCloseAll,
+			HistoryEnabled: s.HistoryEnabled, HistoryMaxEntries: s.HistoryMaxEntries,
+			ConfirmCloseAll: s.ConfirmCloseAll,
 		},
 		settingsSecurity:    settingsSecurityDTO{OSC52Write: s.OSC52Write, OSC52Read: s.OSC52Read},
 		settingsTransfer:    s.Transfer,
@@ -119,6 +124,7 @@ func encodeSettingsGroups(v model.Settings) (map[string][]byte, error) {
 	dto[settingsUI] = settingsUIDTO{
 		ThemePreset: v.ThemePreset, Dark: v.Dark, SideWidth: v.SideWidth,
 		FilePanelWidth: v.FilePanelWidth, Collapsed: v.Collapsed, Nav: v.Nav,
+		AppFontFamily: v.AppFontFamily, AppFontSize: v.AppFontSize,
 		ReduceMotion: v.ReduceMotion, CloseBehavior: v.CloseBehavior,
 	}
 	dto[settingsTerminal] = settingsTerminalDTO{
@@ -132,7 +138,8 @@ func encodeSettingsGroups(v model.Settings) (map[string][]byte, error) {
 		KeepaliveSecs: v.KeepaliveSecs, Reconnect: v.Reconnect, ConnectSecs: v.ConnectSecs,
 		ReconnectMax: v.ReconnectMax, ReconnectBaseSecs: v.ReconnectBaseSecs, ReconnectContent: v.ReconnectContent,
 		KeepaliveFails: v.KeepaliveFails, AgentForwarding: v.AgentForwarding,
-		HistoryEnabled: v.HistoryEnabled, ConfirmCloseAll: v.ConfirmCloseAll,
+		HistoryEnabled: v.HistoryEnabled, HistoryMaxEntries: v.HistoryMaxEntries,
+		ConfirmCloseAll: v.ConfirmCloseAll,
 	}
 	dto[settingsSecurity] = settingsSecurityDTO{OSC52Write: v.OSC52Write, OSC52Read: v.OSC52Read}
 	dto[settingsTransfer] = v.Transfer
@@ -219,6 +226,7 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	ui := settingsUIDTO{
 		ThemePreset: s.ThemePreset, Dark: s.Dark, SideWidth: s.SideWidth,
 		FilePanelWidth: s.FilePanelWidth, Collapsed: s.Collapsed, Nav: s.Nav,
+		AppFontFamily: s.AppFontFamily, AppFontSize: s.AppFontSize,
 		ReduceMotion: s.ReduceMotion, CloseBehavior: s.CloseBehavior,
 	}
 	terminal := settingsTerminalDTO{
@@ -232,7 +240,8 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 		KeepaliveSecs: s.KeepaliveSecs, Reconnect: s.Reconnect, ConnectSecs: s.ConnectSecs,
 		ReconnectMax: s.ReconnectMax, ReconnectBaseSecs: s.ReconnectBaseSecs, ReconnectContent: s.ReconnectContent,
 		KeepaliveFails: s.KeepaliveFails, AgentForwarding: s.AgentForwarding,
-		HistoryEnabled: s.HistoryEnabled, ConfirmCloseAll: s.ConfirmCloseAll,
+		HistoryEnabled: s.HistoryEnabled, HistoryMaxEntries: s.HistoryMaxEntries,
+		ConfirmCloseAll: s.ConfirmCloseAll,
 	}
 	securitySettings := settingsSecurityDTO{OSC52Write: s.OSC52Write, OSC52Read: s.OSC52Read}
 	transferSettings := s.Transfer
@@ -291,6 +300,7 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 	out := model.Settings{
 		ThemePreset: ui.ThemePreset, Dark: ui.Dark, SideWidth: ui.SideWidth,
 		FilePanelWidth: ui.FilePanelWidth, Collapsed: ui.Collapsed, Nav: ui.Nav,
+		AppFontFamily: ui.AppFontFamily, AppFontSize: ui.AppFontSize,
 		ReduceMotion: ui.ReduceMotion, CloseBehavior: ui.CloseBehavior,
 		FontFamily: terminal.FontFamily, FontSize: terminal.FontSize, LocalShell: terminal.LocalShell,
 		Scrollback: terminal.Scrollback, CursorStyle: terminal.CursorStyle,
@@ -303,8 +313,9 @@ func settingsFromTx(tx *bolt.Tx) (model.Settings, []string, error) {
 		ReconnectBaseSecs: connection.ReconnectBaseSecs, ReconnectContent: connection.ReconnectContent,
 		KeepaliveFails:  connection.KeepaliveFails,
 		AgentForwarding: connection.AgentForwarding, HistoryEnabled: connection.HistoryEnabled,
-		ConfirmCloseAll: connection.ConfirmCloseAll,
-		OSC52Write:      securitySettings.OSC52Write, OSC52Read: securitySettings.OSC52Read,
+		HistoryMaxEntries: connection.HistoryMaxEntries,
+		ConfirmCloseAll:   connection.ConfirmCloseAll,
+		OSC52Write:        securitySettings.OSC52Write, OSC52Read: securitySettings.OSC52Read,
 		Transfer: transferSettings, Shortcuts: cloneShortcuts(shortcuts.Shortcuts),
 		AI:        mcpSettings,
 		Assistant: assistantSettings,

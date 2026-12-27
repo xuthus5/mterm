@@ -13,35 +13,37 @@ import (
 )
 
 type aiAssistantForm struct {
-	enabled       *ui.Signal[bool]
-	editingID     *ui.Signal[string]
-	name          *ui.Signal[string]
-	protocol      *ui.Signal[string]
-	baseURL       *ui.Signal[string]
-	model         *ui.Signal[string]
-	streaming     *ui.Signal[bool]
-	timeout       *ui.Signal[string]
-	maxOutput     *ui.Signal[string]
-	maxToolRounds *ui.Signal[string]
-	apiKey        *ui.Signal[string]
-	notice        *ui.Signal[string]
+	enabled           *ui.Signal[bool]
+	editingID         *ui.Signal[string]
+	name              *ui.Signal[string]
+	protocol          *ui.Signal[string]
+	baseURL           *ui.Signal[string]
+	allowInsecureHTTP *ui.Signal[bool]
+	model             *ui.Signal[string]
+	streaming         *ui.Signal[bool]
+	timeout           *ui.Signal[string]
+	maxOutput         *ui.Signal[string]
+	maxToolRounds     *ui.Signal[string]
+	apiKey            *ui.Signal[string]
+	notice            *ui.Signal[string]
 }
 
 func newAIAssistantForm() *aiAssistantForm {
 	def := model.DefaultAssistantProviderProfile(model.AssistantProtocolOpenAIChat)
 	return &aiAssistantForm{
-		enabled:       ui.NewSignal(false),
-		editingID:     ui.NewSignal(""),
-		name:          ui.NewSignal(""),
-		protocol:      ui.NewSignal(aiProtocolLabel(def.Protocol)),
-		baseURL:       ui.NewSignal(def.BaseURL),
-		model:         ui.NewSignal(""),
-		streaming:     ui.NewSignal(model.AssistantStreamingEnabled(def)),
-		timeout:       ui.NewSignal(fmt.Sprint(def.TimeoutSecs)),
-		maxOutput:     ui.NewSignal(fmt.Sprint(def.MaxOutput)),
-		maxToolRounds: ui.NewSignal(fmt.Sprint(def.MaxToolRounds)),
-		apiKey:        ui.NewSignal(""),
-		notice:        ui.NewSignal(""),
+		enabled:           ui.NewSignal(false),
+		editingID:         ui.NewSignal(""),
+		name:              ui.NewSignal(""),
+		protocol:          ui.NewSignal(aiProtocolLabel(def.Protocol)),
+		baseURL:           ui.NewSignal(def.BaseURL),
+		allowInsecureHTTP: ui.NewSignal(def.AllowInsecureHTTP),
+		model:             ui.NewSignal(""),
+		streaming:         ui.NewSignal(model.AssistantStreamingEnabled(def)),
+		timeout:           ui.NewSignal(fmt.Sprint(def.TimeoutSecs)),
+		maxOutput:         ui.NewSignal(fmt.Sprint(def.MaxOutput)),
+		maxToolRounds:     ui.NewSignal(fmt.Sprint(def.MaxToolRounds)),
+		apiKey:            ui.NewSignal(""),
+		notice:            ui.NewSignal(""),
 	}
 }
 
@@ -172,6 +174,7 @@ func (a *app) resetAssistantProviderEditor(profile model.AssistantProviderProfil
 	f.name.Set(profile.Name)
 	f.protocol.Set(aiProtocolLabel(profile.Protocol))
 	f.baseURL.Set(profile.BaseURL)
+	f.allowInsecureHTTP.Set(profile.AllowInsecureHTTP)
 	f.model.Set(profile.Model)
 	f.streaming.Set(model.AssistantStreamingEnabled(profile))
 	f.timeout.Set(fmt.Sprint(profile.TimeoutSecs))
@@ -208,6 +211,7 @@ func (a *app) editAssistantProvider(id string) {
 	f.name.Set(provider.Name)
 	f.protocol.Set(aiProtocolLabel(provider.Protocol))
 	f.baseURL.Set(provider.BaseURL)
+	f.allowInsecureHTTP.Set(provider.AllowInsecureHTTP)
 	f.model.Set(provider.Model)
 	f.streaming.Set(provider.Streaming)
 	timeout := provider.TimeoutSecs
@@ -264,15 +268,16 @@ func (a *app) saveAssistantProvider() {
 	}
 	f := a.assistantForm
 	profile := model.AssistantProviderProfile{
-		ID:            strings.TrimSpace(f.editingID.Peek()),
-		Name:          strings.TrimSpace(f.name.Peek()),
-		Protocol:      aiProtocolFromLabel(f.protocol.Peek()),
-		BaseURL:       strings.TrimSpace(f.baseURL.Peek()),
-		Model:         strings.TrimSpace(f.model.Peek()),
-		Streaming:     model.AssistantBoolPtr(f.streaming.Peek()),
-		TimeoutSecs:   parseAssistantFormInt(f.timeout),
-		MaxOutput:     parseAssistantFormInt(f.maxOutput),
-		MaxToolRounds: parseAssistantFormInt(f.maxToolRounds),
+		ID:                strings.TrimSpace(f.editingID.Peek()),
+		Name:              strings.TrimSpace(f.name.Peek()),
+		Protocol:          aiProtocolFromLabel(f.protocol.Peek()),
+		BaseURL:           strings.TrimSpace(f.baseURL.Peek()),
+		AllowInsecureHTTP: f.allowInsecureHTTP.Peek(),
+		Model:             strings.TrimSpace(f.model.Peek()),
+		Streaming:         model.AssistantBoolPtr(f.streaming.Peek()),
+		TimeoutSecs:       parseAssistantFormInt(f.timeout),
+		MaxOutput:         parseAssistantFormInt(f.maxOutput),
+		MaxToolRounds:     parseAssistantFormInt(f.maxToolRounds),
 	}
 	saved, err := a.services.Assistant.SaveProvider(profile)
 	if err != nil {
@@ -576,6 +581,10 @@ func (a *app) assistantProviderEditor() {
 					ui.Text(uiT1063).Style(s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted)))
 					ui.Switch(f.streaming, uiT1063).Label(uiT1063)
 				})
+				ui.Column().Style(s.Gap(4), s.MinWidth(200), s.MaxWidth(340)).Children(func() {
+					ui.Text(uiT1258).Style(s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted)))
+					ui.Switch(f.allowInsecureHTTP, uiT1258).Label(uiT1258).Tooltip(uiT1259)
+				})
 				aiAssistantField(uiT1064, func() {
 					ui.TextInput(f.timeout).Label(uiT1064).Style(s.Width(s.Fill), s.Height(32))
 				})
@@ -585,6 +594,11 @@ func (a *app) assistantProviderEditor() {
 				aiAssistantField(uiT1066, func() {
 					ui.TextInput(f.maxToolRounds).Label(uiT1066).Style(s.Width(s.Fill), s.Height(32))
 				})
+			})
+			ui.Dynamic(func() {
+				if f.allowInsecureHTTP.Get() {
+					aiBanner(uiT1259, s.Palette.Warning, iconShield)
+				}
 			})
 			ui.Text(uiT1074).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
 			if editingID == "" {

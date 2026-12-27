@@ -20,6 +20,12 @@ import (
 
 const testAPIKey = "sk-model-secret-0123456789"
 
+type modelRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f modelRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func testTools() []ai.ToolSpec {
 	return []ai.ToolSpec{{
 		Name: "list_hosts", Description: "List hosts", Risk: ai.RiskL0,
@@ -565,14 +571,17 @@ func TestModelAPIRedirectCancellationAndValidation(t *testing.T) {
 			"http://example.com/v1", "ftp://127.0.0.1/v1", "https://user:pass@example.com/v1",
 			"https://example.com/v1?x=1", "https://example.com/v1#frag", "not-a-url", " https://bad\x00.example ",
 		} {
-			if err := model.ValidateAssistantModelBaseURL(raw); err == nil {
+			if err := model.ValidateAssistantModelBaseURL(raw, false); err == nil {
 				t.Errorf("base URL %q was accepted", raw)
 			}
 		}
 		for _, raw := range []string{"https://api.openai.com/v1", "http://127.0.0.1:11434/v1", "http://localhost:8080/v1", "http://[::1]:8080/v1"} {
-			if err := model.ValidateAssistantModelBaseURL(raw); err != nil {
+			if err := model.ValidateAssistantModelBaseURL(raw, false); err != nil {
 				t.Errorf("base URL %q was rejected: %v", raw, err)
 			}
+		}
+		if err := model.ValidateAssistantModelBaseURL("http://example.com/v1", true); err != nil {
+			t.Errorf("explicitly allowed insecure HTTP base URL was rejected: %v", err)
 		}
 		_, err := NewRouter().Chat(context.Background(), application.AssistantModelRequest{
 			Protocol: "unsupported", BaseURL: "https://example.com", Model: "m",
@@ -580,6 +589,53 @@ func TestModelAPIRedirectCancellationAndValidation(t *testing.T) {
 		}, nil)
 		assertToolCallError(t, err, ai.ErrCodeModelUnavailable)
 	})
+}
+
+func TestModelAPIHTTPValidationHonorsProviderOptIn(t *testing.T) {
+	protocols := []string{
+		model.AssistantProtocolOpenAIChat,
+		model.AssistantProtocolOpenAIResponses,
+		model.AssistantProtocolAnthropic,
+		model.AssistantProtocolGemini,
+	}
+	for _, protocol := range protocols {
+		t.Run(protocol, func(t *testing.T) {
+			requests := 0
+			var requestedURL string
+			client := &http.Client{Transport: modelRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				requestedURL = req.URL.String()
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("upstream unavailable")),
+					Request:    req,
+				}, nil
+			})}
+			router := &Router{HTTPClient: client}
+			req := application.AssistantModelRequest{
+				Protocol: protocol, BaseURL: "http://models.example:8080/v1", Model: "m",
+				AllowInsecureHTTP: true,
+				Messages: []application.AssistantMessage{{
+					Role: application.AssistantRoleUser, Content: "hi",
+				}},
+			}
+			if _, err := router.Chat(context.Background(), req, nil); err == nil {
+				t.Fatal("502 response unexpectedly succeeded")
+			}
+			if requests != 1 || !strings.HasPrefix(requestedURL, "http://models.example:8080/") {
+				t.Fatalf("opted-in request was not sent: requests=%d url=%q", requests, requestedURL)
+			}
+
+			requests = 0
+			req.AllowInsecureHTTP = false
+			_, err := router.Chat(context.Background(), req, nil)
+			assertToolCallError(t, err, ai.ErrCodeModelUnavailable)
+			if requests != 0 {
+				t.Fatalf("remote HTTP request was sent without opt-in: requests=%d", requests)
+			}
+		})
+	}
 }
 
 func TestModelAPINonStreamingFallsBackWhenServerReturnsSSE(t *testing.T) {

@@ -778,23 +778,34 @@ func (s *Store) RemoveMacroGroupWithDelete(id string) error {
 	return nil
 }
 
-func (s *Store) AppendHistory(entry model.HistoryEntry) (model.HistoryEntry, error) {
+func (s *Store) AppendHistory(entry model.HistoryEntry, max int) (model.HistoryEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.TrimSpace(entry.Command) == "" {
 		return model.HistoryEntry{}, errors.New("命令为空")
 	}
+	if max <= 0 {
+		max = history.MaxEntries
+	}
 	if entry.At.IsZero() {
 		entry.At = time.Now()
 	}
 	entry.At = entry.At.UTC()
+	kept := s.history[:0]
+	for _, record := range s.history {
+		if record.entry.HostID == entry.HostID && record.entry.Command == entry.Command {
+			continue
+		}
+		kept = append(kept, record)
+	}
+	s.history = kept
 	s.historySeq++
 	if entry.ID == "" {
 		entry.ID = fmt.Sprintf("hist-%d-%d", entry.At.UnixMilli(), s.historySeq)
 	}
 	s.history = append(s.history, historyRecord{seq: s.historySeq, entry: entry})
-	if len(s.history) > history.MaxEntries {
-		s.history = append([]historyRecord(nil), s.history[len(s.history)-history.MaxEntries:]...)
+	if len(s.history) > max {
+		s.history = append([]historyRecord(nil), s.history[len(s.history)-max:]...)
 	}
 	return entry, nil
 }
@@ -819,6 +830,7 @@ func (s *Store) SearchHistory(host, prefix string, limit int) ([]model.HistoryEn
 	}
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
 	out := make([]model.HistoryEntry, 0, limit)
+	seen := map[string]struct{}{}
 	for i := len(s.history) - 1; i >= 0 && len(out) < limit; i-- {
 		entry := s.history[i].entry
 		if host != "" && entry.HostID != host {
@@ -827,6 +839,11 @@ func (s *Store) SearchHistory(host, prefix string, limit int) ([]model.HistoryEn
 		if prefix != "" && !strings.HasPrefix(strings.ToLower(entry.Command), prefix) {
 			continue
 		}
+		identity := entry.HostID + "\x00" + entry.Command
+		if _, duplicate := seen[identity]; duplicate {
+			continue
+		}
+		seen[identity] = struct{}{}
 		out = append(out, entry)
 	}
 	return out, nil

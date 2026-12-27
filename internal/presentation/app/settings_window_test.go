@@ -267,6 +267,57 @@ func TestSettingsTerminalMouseAndCopyOnSelect(t *testing.T) {
 	}
 }
 
+func TestSettingsHistoryLimitPersistsAndTrims(t *testing.T) {
+	a := uiAppFixture(t)
+	cfg := appSettings(a)
+	cfg.HistoryEnabled = true
+	cfg.HistoryMaxEntries = model.HistoryMaxEntries
+	if err := a.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := a.services.History.Append(model.HistoryEntry{
+			HostID: "h1", Command: "cmd-" + string(rune('a'+i)), Source: "terminal",
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a.loadSettingsForm()
+	if got := a.settingsForm.history.Peek(); !got {
+		t.Fatal("history toggle did not load")
+	}
+	a.settingsTab.Set(3)
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{})
+	tt.Frame()
+	for _, label := range []string{uiT328, uiT1255, uiT1256} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("security settings page is missing %q", label)
+		}
+	}
+	tt.Close()
+	if got := a.settingsForm.historyMax.Peek(); got != "10000" {
+		t.Fatalf("history max form value = %q, want 10000", got)
+	}
+	a.settingsForm.historyMax.Set("2")
+	saveSettingsInTest(t, a)
+	got := appSettings(a)
+	if !got.HistoryEnabled || got.HistoryMaxEntries != 2 {
+		t.Fatalf("saved history settings = enabled:%v max:%d", got.HistoryEnabled, got.HistoryMaxEntries)
+	}
+	entries, err := a.services.History.Search("h1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Command != "cmd-e" || entries[1].Command != "cmd-d" {
+		t.Fatalf("trimmed history = %+v", entries)
+	}
+	a.loadSettingsForm()
+	if got := a.settingsForm.historyMax.Peek(); got != "2" {
+		t.Fatalf("reloaded history max = %q, want 2", got)
+	}
+}
+
 func TestSettingsReconnectContentOption(t *testing.T) {
 	a := uiAppFixture(t)
 	a.loadSettingsForm()
@@ -513,19 +564,88 @@ func TestSettingsGeneralCloseBehavior(t *testing.T) {
 func TestSettingsDefaultTerminalFont(t *testing.T) {
 	a := uiAppFixture(t)
 	a.loadSettingsForm()
+	if got := a.settingsForm.appFontFamily.Peek(); got != model.DefaultAppFontFamily {
+		t.Fatalf("default application font family = %q, want %q", got, model.DefaultAppFontFamily)
+	}
+	if got := a.settingsForm.appFontSize.Peek(); got != "14" {
+		t.Fatalf("default application font size = %q, want 14", got)
+	}
 	if got := a.settingsForm.fontFamily.Peek(); got != model.DefaultTerminalFontFamily {
-		t.Fatalf("default font family = %q, want %q", got, model.DefaultTerminalFontFamily)
+		t.Fatalf("default terminal font family = %q, want %q", got, model.DefaultTerminalFontFamily)
 	}
 	if got := a.settingsForm.fontSize.Peek(); got != "16" {
-		t.Fatalf("default font size = %q, want 16", got)
+		t.Fatalf("default terminal font size = %q, want 16", got)
 	}
+	a.settingsForm.appFontFamily.Set("Noto Serif CJK SC, serif")
+	a.settingsForm.appFontSize.Set("14")
+	a.settingsForm.fontFamily.Set("Fira Code")
 	a.settingsForm.fontSize.Set("18")
 	saveSettingsInTest(t, a)
-	if got := appSettings(a).FontSize; got != 18 {
-		t.Fatalf("saved font size = %v, want 18", got)
+	got := appSettings(a)
+	if got.AppFontFamily != "Noto Serif CJK SC, serif" || got.AppFontSize != 14 ||
+		got.FontFamily != "Fira Code" || got.FontSize != 18 {
+		t.Fatalf("saved independent fonts = app %q/%v terminal %q/%v",
+			got.AppFontFamily, got.AppFontSize, got.FontFamily, got.FontSize)
+	}
+	if th := a.theme(); th.Font != got.AppFontFamily || th.FontSize != got.AppFontSize {
+		t.Fatalf("application theme font = %q/%v, want %q/%v", th.Font, th.FontSize, got.AppFontFamily, got.AppFontSize)
+	}
+	if tf := terminalFont(got); tf.Family != "Fira Code" || tf.Size != 18 {
+		t.Fatalf("terminal font = %+v", tf)
+	}
+	if dock := a.aiDockTypography(); dock.family != got.AppFontFamily || dock.body != 12 {
+		t.Fatalf("AI dock did not isolate application font from terminal font: %+v", dock)
 	}
 	a.loadSettingsForm()
-	if got := a.settingsForm.fontSize.Peek(); got != "18" {
-		t.Fatalf("reloaded font size = %q, want 18", got)
+	if a.settingsForm.appFontFamily.Peek() != got.AppFontFamily || a.settingsForm.appFontSize.Peek() != "14" ||
+		a.settingsForm.fontFamily.Peek() != got.FontFamily || a.settingsForm.fontSize.Peek() != "18" {
+		t.Fatalf("reloaded fonts = app %q/%q terminal %q/%q",
+			a.settingsForm.appFontFamily.Peek(), a.settingsForm.appFontSize.Peek(),
+			a.settingsForm.fontFamily.Peek(), a.settingsForm.fontSize.Peek())
+	}
+}
+
+func TestSettingsApplicationAndTerminalFontSectionsAreSeparated(t *testing.T) {
+	a := uiAppFixture(t)
+	a.loadSettingsForm()
+	a.settingsTab.Set(0)
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	defer tt.Close()
+
+	if !tt.HasExactText(uiT1264) || tt.HasExactText(uiT463) {
+		t.Fatalf("general page font sections = %v", tt.Texts())
+	}
+	scrollAssistantSettings(t, tt, 2000)
+	if _, ok := tt.AccessByRole(ui.RoleTextField, uiT126); !ok {
+		t.Fatalf("application font family control missing: %v", tt.AccessAll())
+	}
+	if err := tt.Click(uiT446); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasExactText(uiT463) || tt.HasExactText(uiT1264) {
+		t.Fatalf("terminal page font sections = %v", tt.Texts())
+	}
+	scrollAssistantSettings(t, tt, 2000)
+	if _, ok := tt.AccessByRole(ui.RoleTextField, uiT126); !ok {
+		t.Fatalf("terminal font family control missing: %v", tt.AccessAll())
+	}
+}
+
+func TestSettingsShowsSoftwareUpdateSection(t *testing.T) {
+	a := uiAppFixture(t)
+	a.loadSettingsForm()
+	a.settingsTab.Set(0)
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	defer tt.Close()
+	scrollAssistantSettings(t, tt, 2000)
+
+	if !tt.HasExactText(uiT1268) || !tt.HasExactText(uiT1270) {
+		t.Fatalf("software update section is missing: %v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, uiT1272); !ok {
+		t.Fatalf("check-for-updates button is missing: %v", tt.AccessAll())
 	}
 }

@@ -70,6 +70,7 @@ func (a *app) selectTab(i int) {
 	a.selected.Set(tabs[i].key)
 	a.tabScroll.ScrollTo(float32(i)*tabStep, 0)
 	a.persistSessions()
+	a.refreshVisibleHistory()
 	if term := a.terminal(tabs[i].activePane()); term != nil {
 		term.Focus()
 	}

@@ -304,8 +304,8 @@ idle
 
 | ID | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|
-| HIST-001 | P1 | 用户提交命令时，系统必须可选记录命令、主机、时间和来源；敏感命令需过滤或提示。 | done | `terminalx.NewCommandCapture` 捕获用户回车提交的完整命令；`TestCommandCaptureRecordsSubmittedLines`、`TestCommandCaptureBackspaceAndSensitiveFilter` 验证退格、控制键、转义和敏感过滤 |
-| HIST-002 | P1 | 系统必须支持按主机和前缀搜索历史，并限制本地历史体积。 | done | `history.Store.Search` 按主机/前缀倒序；`TestSensitiveAndBoundedHistory` 覆盖上限；`history_ui.go` 已接入 |
+| HIST-001 | P1 | 启用命令历史后，系统必须记录 SSH Bash 会话最终执行的完整命令行、主机、时间和来源；Tab 补全、行编辑和历史召回后的内容必须准确，注释行、未执行输入和敏感命令不得记录。 | done | SSH 会话按随机令牌注入临时 Bash PS0/Readline 集成，经私有 OSC 6973 回传并解码；`TestOpenSSHEndToEndShellResizeAndClose`、`TestCommandCaptureReadsAuthenticatedBashReports`、`TestBashBootstrapSyntaxAndToken`、`TestHistoryServiceDeduplicatesTrimsAndQueues` |
+| HIST-002 | P1 | 系统必须支持按主机和前缀搜索历史；同一主机执行相同命令时必须移到最前而不新增重复项；历史上限必须可配置，默认 1000、范围 1–10000；历史必须集成到当前会话的右侧工具坞。 | done | `HistoryService` 有界异步队列；bbolt 在同一写事务内按 `hostId + command` 去重、追加和按配置上限裁剪，索引首次按需加载；`historyPanel` 作为会话工具坞标签并通过搜索/刷新/发送操作使用；`TestHistoryDeduplicatesByHostAndMovesToNewest`、`TestHistoryCustomLimitAndLegacyDuplicateSearch`、`TestSettingsHistoryLimitPersistsAndTrims`、`TestHistoryLongCommandStaysWithinRow`、`TestHistoryDockTogglesAndSendsCommand` |
 | MACRO-001 | P1 | 系统必须支持宏的创建、编辑、删除，字段包含名称、命令、快捷键和作用范围。 | done | `macro.Manager` CRUD + `macro_ui.go`；`TestMacroValidationConflictsAndDanger`；存储持久化 |
 | MACRO-002 | P1 | 在宏侧栏点击宏条目时，系统必须把展开后的命令写入当前终端，不得伪造执行成功；宏模式右侧必须继续显示终端会话，不得展示独立宏列表或批量执行页面。 | done | `sidebar()` 保留宏列表；`workspace()` 在宏模式显示 `terminalWorkspace()`；`TestMacroModeKeepsTerminalWorkspaceWithoutBatchPage` |
 | MACRO-003 | P1 | 宏匹配高危命令时必须在执行前确认。 | done | `macro.Dangerous` + `confirmMacroRun`；`TestMacroValidationConflictsAndDanger` |
@@ -457,7 +457,7 @@ idle
 | `Host` | `ID`、`GroupID`、`Name`、`Addr`、`Port`、`User`、`Auth`、`IdentityID`、`KeyPath`、`Startup`、`Tags`、`Notes`、`Environment`、`Project`、`LastConnectedAt`、`Sort`、`ProxyJump`、`AgentForwarding`、`CreatedAt`、`UpdatedAt` |
 | `Group` | `ID`、`Name`、`Sort`、`Expanded`、`IsDefault` |
 | `Identity` | `ID`、`Name`、`Path`、`PublicKey`、`CreatedAt` |
-| `Settings` | `ThemePreset`、`Dark`、`SideWidth`、`FilePanelWidth`、`Collapsed`、`Nav`、`FontFamily`、`FontSize`、`Scrollback`、`KeepaliveSecs`、`Reconnect`、`ConnectSecs`、`CursorStyle`、`CursorBlink`、`PaddingX/Y`、`CopyOnSelect`、`RightClickAction`、`TerminalConfigVersion`、`OSC52Write/Read`、`ConfirmCloseAll`、`ReconnectMax/BaseSecs`、`KeepaliveFails`、`AgentForwarding`、`HistoryEnabled`、`ReduceMotion`、`Shortcuts`、`Transfer` |
+| `Settings` | `ThemePreset`、`Dark`、`SideWidth`、`FilePanelWidth`、`Collapsed`、`Nav`、`FontFamily`、`FontSize`、`Scrollback`、`KeepaliveSecs`、`Reconnect`、`ConnectSecs`、`CursorStyle`、`CursorBlink`、`PaddingX/Y`、`CopyOnSelect`、`RightClickAction`、`TerminalConfigVersion`、`OSC52Write/Read`、`ConfirmCloseAll`、`ReconnectMax/BaseSecs`、`KeepaliveFails`、`AgentForwarding`、`HistoryEnabled`、`HistoryMaxEntries`、`ReduceMotion`、`Shortcuts`、`Transfer` |
 | `SessionRecord` | `ID`、`HostID`、`Title`、`Status`、`ExitCode`、`OpenedAt`、`ClosedAt`、`ManualTitle` |
 | `Macro` | `ID`、`Name`、`Command`、`Shortcut`、`Scope`、`Dangerous` |
 | `HistoryEntry` | `ID`、`HostID`、`Command`、`Source`、`At` |
@@ -468,7 +468,7 @@ idle
 
 - 路径：MyGo `PathUserData` 下的 `mterm.db` 和 `known_hosts`；主机校验只读兼容 `~/.ssh/known_hosts`。
 - 目录权限：`0700`；数据库和敏感文件权限：`0600`。
-- 写入：bbolt 单写事务原子提交，失败整体回滚；历史追加与 10000 条裁剪同事务。
+- 写入：bbolt 单写事务原子提交，失败整体回滚；历史追加、同主机同命令去重与按设置上限（默认 1000，硬上限 10000）裁剪同事务。
 - 读取：短生命周期读事务返回独立领域值，不暴露 bbolt 字节切片。
 - 损坏/非法 schema/未来版本：返回 typed error 并显示启动错误对话框，不静默重置。
 - 设置：按 `ui/terminal/connection/security/transfer/shortcuts` 分组存储并在读取时归一化；越界值回退默认值并记录 warning。
@@ -488,7 +488,7 @@ idle
 | STORE-005 | P0 | schema 不兼容时必须保留旧数据并拒绝启动，不得自动清空。 | done | `TestFutureSchemaRejectedWithoutModification`、`TestInvalidSchemaVersionRejectedWithoutModification`、`TestSchemaVersionZeroMigrates` |
 | STORE-006 | P1 | 保留的 OpenSSH config/CSV 导入必须经应用服务校验并原子提交，失败不留下半写入数据。 | done | `ImportService` + `ApplyImport` 单事务；`TestImportServices`、`TestApplySessionCSVImportDuplicatePolicies` |
 | STORE-007 | P1 | 数据库/配置值损坏时必须返回可诊断错误，不得直接覆盖。 | done | `TestCorruptDatabaseAndValueErrors`、`TestMissingBucketReturnsCorruptError` |
-| STORE-008 | P1 | 历史和日志必须有体积上限。 | done | 历史 10000 条同事务裁剪；诊断日志写入 `logx.Writer`，1 MiB × 3 轮转；`TestHistoryLimitOrderingAndSearch`、`TestRotatesAndBounds` |
+| STORE-008 | P1 | 历史和日志必须有体积上限。 | done | 历史默认 1000 条、硬上限 10000，追加/去重/裁剪同事务；诊断日志写入 `logx.Writer`，1 MiB × 3 轮转；`TestHistoryLimitOrderingAndSearch`、`TestHistoryDeduplicatesByHostAndMovesToNewest`、`TestHistoryCustomLimitAndLegacyDuplicateSearch`、`TestRotatesAndBounds` |
 
 ---
 

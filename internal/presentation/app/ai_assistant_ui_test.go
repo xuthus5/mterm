@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"mterm/internal/application"
 	"mterm/internal/application/fakes"
@@ -246,6 +247,169 @@ func TestAIAssistantSettingsProviderCRUDAndKeyStorage(t *testing.T) {
 	}
 	if !tt.HasExactText(uiT1076) {
 		t.Fatalf("delete confirmation notice missing: %v", tt.Texts())
+	}
+}
+
+func TestAIAssistantSettingsInsecureHTTPToggleAndPersistence(t *testing.T) {
+	a, _ := uiAppHarnessFixture(t)
+	a.loadSettingsForm()
+	a.settingsTab.Set(5)
+	tt := ui.NewTesterWith(a.settingsWindowView, 980, 720, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	defer tt.Close()
+
+	f := a.assistantForm
+	if f.allowInsecureHTTP.Peek() {
+		t.Fatal("new provider allowed insecure HTTP by default")
+	}
+	scrollAssistantSettings(t, tt, 900)
+	toggle, ok := tt.AccessByRole(ui.RoleSwitch, uiT1258)
+	if !ok {
+		t.Fatal("insecure HTTP switch missing")
+	}
+	if toggle.Checked {
+		t.Fatalf("insecure HTTP switch started enabled: %+v", toggle)
+	}
+	tt.ClickAt(toggle.Bounds.Center())
+	if !f.allowInsecureHTTP.Peek() {
+		t.Fatal("insecure HTTP switch did not update the provider form")
+	}
+	toggle, ok = tt.AccessByRole(ui.RoleSwitch, uiT1258)
+	if !ok || !toggle.Checked || !tt.HasExactText(uiT1259) {
+		t.Fatalf("insecure HTTP warning/state missing: ok=%t toggle=%+v texts=%v", ok, toggle, tt.Texts())
+	}
+
+	f.name.Set("LAN Gateway")
+	f.baseURL.Set("http://models.example:11434/v1")
+	f.model.Set("local-model")
+	tt.Frame()
+	scrollAssistantSettings(t, tt, 900)
+	if err := tt.Click(uiT1057); err != nil {
+		t.Fatalf("click save insecure provider: %v", err)
+	}
+	tt.Frame()
+	providers := a.settings().Assistant.Providers
+	if len(providers) != 1 || !providers[0].AllowInsecureHTTP ||
+		providers[0].BaseURL != "http://models.example:11434/v1" {
+		t.Fatalf("persisted provider = %+v", providers)
+	}
+	saved := providers[0]
+	status := a.assistantStatus.Peek()
+	if len(status.Providers) != 1 || !status.Providers[0].AllowInsecureHTTP || status.ActiveConfigError != "" {
+		t.Fatalf("saved provider status = %+v", status)
+	}
+
+	f.allowInsecureHTTP.Set(false)
+	a.editAssistantProvider(saved.ID)
+	if !f.allowInsecureHTTP.Peek() {
+		t.Fatal("editing a saved provider did not restore the insecure HTTP switch")
+	}
+	a.newAssistantProvider()
+	if f.allowInsecureHTTP.Peek() {
+		t.Fatal("adding a provider inherited insecure HTTP")
+	}
+}
+
+func TestAIAssistantDockTypographyUsesConfiguredFamilyAndUINormalizedSizes(t *testing.T) {
+	a, _ := uiAppHarnessFixture(t)
+	cfg := a.settings()
+	cfg.AppFontFamily = `"Fira Code", sans-serif`
+	cfg.AppFontSize = 14
+	cfg.FontFamily = "Terminal Only Mono"
+	cfg.FontSize = 30
+	if err := a.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	a.appFontFamily.Set(cfg.AppFontFamily)
+	a.appFontSize.Set(cfg.AppFontSize)
+
+	typography := a.aiDockTypography()
+	if typography.family != `"Fira Code", sans-serif` || typography.title != 13 || typography.body != 12 ||
+		typography.control != 12 || typography.meta != 11 {
+		t.Fatalf("dock typography = %+v", typography)
+	}
+	options := a.aiMarkdownOptions(typography)
+	if options.Theme == nil || options.Theme.Font != typography.family || options.Theme.FontSize != 12 ||
+		options.Theme.CodeFont != monoFontFamily || !options.PreserveLineBreaks || options.Reveal == nil ||
+		options.Reveal.Unit != markdown.AtOnce || options.Theme.Headings[0].Size != 1.25 {
+		t.Fatalf("dock markdown options = %+v", options)
+	}
+	a.appFontSize.Set(16)
+	typography = a.aiDockTypography()
+	if typography.title != 15 || typography.body != 14 || typography.meta != 13 {
+		t.Fatalf("application font size did not scale dock typography: %+v", typography)
+	}
+}
+
+func TestAIAssistantRendersMarkdownAndCopiesOriginalSource(t *testing.T) {
+	a, _ := uiAppHarnessFixture(t)
+	enableAssistantUI(t, a)
+	const source = "## 发布摘要\n\n**已恢复服务**，详情见 [状态页](https://status.example.com)。\n\n- 第一项\n- 第二项\n\n```go\nfmt.Println(\"ok\")\n```"
+	state := a.aiContextForPane("h1")
+	state.messages.Set([]application.AssistantMessage{{
+		Role: application.AssistantRoleAssistant, ProviderID: "p1", ProviderName: "Primary",
+		Model: "gpt-test", Content: source,
+	}})
+	var copied string
+	a.copyText = func(text string) { copied = text }
+	var toasts []string
+	a.showToast = func(text string) { toasts = append(toasts, text) }
+	tt := ui.NewTester(func() { a.aiAssistantPanel("h1") }, 380, 760)
+	tt.Frame()
+	defer tt.Close()
+
+	visible := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"发布摘要", "已恢复服务", "状态页", "第一项", "第二项", "fmt.Println"} {
+		if !strings.Contains(visible, want) {
+			t.Errorf("rendered Markdown is missing %q: %s", want, visible)
+		}
+	}
+	for _, raw := range []string{"## 发布摘要", "**已恢复服务**", "[状态页](", "```go"} {
+		if strings.Contains(visible, raw) {
+			t.Errorf("Markdown source marker %q remained visible: %s", raw, visible)
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, uiT1262); !ok {
+		t.Fatalf("localized code-block copy button missing: %v", tt.AccessAll())
+	}
+	if tt.HasExactText("Copy") {
+		t.Fatalf("Markdown code block exposed the untranslated built-in copy label: %v", tt.Texts())
+	}
+	copyButton, ok := tt.AccessByRole(ui.RoleButton, uiT1260)
+	if !ok {
+		t.Fatalf("assistant reply copy button missing: %v", tt.AccessAll())
+	}
+	if copyButton.Bounds.X < 250 || copyButton.Bounds.X+copyButton.Bounds.W > 380.01 {
+		t.Fatalf("assistant reply copy button is not at the top-right: %+v", copyButton.Bounds)
+	}
+	tt.ClickAt(copyButton.Bounds.Center())
+	if copied != source {
+		t.Fatalf("copied Markdown = %q, want original source %q", copied, source)
+	}
+	if len(toasts) != 1 || toasts[0] != uiT1261 {
+		t.Fatalf("copy toast = %v", toasts)
+	}
+}
+
+func TestAIAssistantStreamingMarkdownRendersAsItArrives(t *testing.T) {
+	a, _ := uiAppHarnessFixture(t)
+	enableAssistantUI(t, a)
+	state := a.aiContextForPane("h1")
+	state.running.Set(true)
+	state.streamText.Set("## 实时标题\n\n**已渲染**")
+	tt := ui.NewTester(func() { a.aiAssistantPanel("h1") }, 380, 760)
+	tt.Frame()
+	defer tt.Close()
+
+	visible := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(visible, "实时标题") || !strings.Contains(visible, "已渲染") {
+		t.Fatalf("streaming Markdown was not rendered: %s", visible)
+	}
+	if strings.Contains(visible, "## 实时标题") || strings.Contains(visible, "**已渲染**") {
+		t.Fatalf("streaming Markdown exposed source markers: %s", visible)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, uiT1260); ok {
+		t.Fatal("incomplete streaming reply exposed the final-reply copy button")
 	}
 }
 
@@ -588,7 +752,7 @@ func TestAIAssistantChatLayoutAtNarrowWidth(t *testing.T) {
 	tt.Frame()
 	defer tt.Close()
 
-	for _, name := range []string{uiT973, uiT1096, uiT1095, uiT1092, uiT1093, uiT1094} {
+	for _, name := range []string{uiT973, uiT1096, uiT1095, uiT1092, uiT1093, uiT1094, uiT1260} {
 		info, ok := tt.AccessNamed(name)
 		if !ok {
 			t.Errorf("dock is missing accessible control %q", name)

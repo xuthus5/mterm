@@ -1,35 +1,56 @@
 package terminalx
 
 import (
+	"bytes"
 	"io"
-	"strings"
 	"sync"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/terminal"
+
+	"mterm/internal/infrastructure/shellhistory"
 )
 
-// CommandCapture observes bytes typed into a terminal and reports complete
-// commands when the user presses Enter. It does not inspect or change the
-// remote program's output.
+const (
+	captureScan = iota
+	capturePayload
+	capturePayloadEscape
+	captureDiscard
+	captureDiscardEscape
+)
+
+// CommandCapture observes authenticated OSC command reports emitted by the
+// Bash integration on the terminal's output stream. Input bytes are forwarded
+// untouched and are never interpreted as commands.
 type CommandCapture struct {
-	conn io.ReadWriteCloser
-	on   func(string)
+	conn   io.ReadWriteCloser
+	on     func(string)
+	prefix []byte
 
-	mu     sync.Mutex
-	line   []byte
-	esc    byte
-	csi    bool
-	lastCR bool
+	mu      sync.Mutex
+	state   int
+	matched int
+	payload []byte
 }
 
-// NewCommandCapture wraps conn. on runs for every non-empty submitted line.
-func NewCommandCapture(conn io.ReadWriteCloser, on func(string)) *CommandCapture {
-	return &CommandCapture{conn: conn, on: on}
+// NewCommandCapture wraps conn. Only reports carrying token are accepted.
+func NewCommandCapture(conn io.ReadWriteCloser, token string, on func(string)) *CommandCapture {
+	c := &CommandCapture{conn: conn, on: on}
+	c.prefix = shellhistory.MarkerPrefix(token)
+	return c
 }
 
-func (c *CommandCapture) Read(p []byte) (int, error) { return c.conn.Read(p) }
-func (c *CommandCapture) Close() error               { return c.conn.Close() }
+func (c *CommandCapture) Read(p []byte) (int, error) {
+	n, err := c.conn.Read(p)
+	if n > 0 && c.on != nil && len(c.prefix) > 0 {
+		for _, command := range c.observe(p[:n]) {
+			c.on(command)
+		}
+	}
+	return n, err
+}
+
+func (c *CommandCapture) Close() error                { return c.conn.Close() }
+func (c *CommandCapture) Write(p []byte) (int, error) { return c.conn.Write(p) }
 
 func (c *CommandCapture) Resize(cols, rows int) error {
 	if resizer, ok := c.conn.(interface {
@@ -63,87 +84,96 @@ func (c *CommandCapture) UseTheme(theme *terminal.Theme) error {
 	return nil
 }
 
-func (c *CommandCapture) Write(p []byte) (int, error) {
-	c.observe(p)
-	return c.conn.Write(p)
-}
-
-func (c *CommandCapture) observe(p []byte) {
+func (c *CommandCapture) observe(data []byte) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, b := range p {
-		if c.esc != 0 {
-			c.escape(b)
-			continue
-		}
-		if c.csi {
-			if b >= 0x40 && b <= 0x7e {
-				c.csi = false
+	var ready []string
+	for i := 0; i < len(data); {
+		b := data[i]
+		switch c.state {
+		case captureScan:
+			if c.matched == 0 {
+				next := bytes.IndexByte(data[i:], c.prefix[0])
+				if next < 0 {
+					return ready
+				}
+				i += next
+				b = data[i]
 			}
-			continue
-		}
-		switch b {
-		case 0x1b:
-			c.esc = 1
-			continue
-		case '\r':
-			c.submit()
-			c.lastCR = true
-			continue
-		case '\n':
-			if c.lastCR {
-				c.lastCR = false
+			if b == c.prefix[c.matched] {
+				c.matched++
+				if c.matched == len(c.prefix) {
+					c.matched = 0
+					c.payload = c.payload[:0]
+					c.state = capturePayload
+				}
+			} else if b == c.prefix[0] {
+				c.matched = 1
+			} else {
+				c.matched = 0
+			}
+			i++
+		case capturePayload:
+			switch b {
+			case 0x07:
+				if command, ok := c.finishPayload(); ok {
+					ready = append(ready, command)
+				}
+				i++
+			case 0x1b:
+				c.state = capturePayloadEscape
+				i++
+			case 0x18, 0x1a:
+				c.reset()
+				i++
+			default:
+				if len(c.payload) >= shellhistory.MaxEncodedBytes {
+					c.state = captureDiscard
+					i++
+					continue
+				}
+				c.payload = append(c.payload, b)
+				i++
+			}
+		case capturePayloadEscape:
+			if b == '\\' {
+				if command, ok := c.finishPayload(); ok {
+					ready = append(ready, command)
+				}
+				i++
 				continue
 			}
-			c.submit()
-			continue
-		case 0x03, 0x15: // Ctrl+C, Ctrl+U
-			c.line = c.line[:0]
-		case 0x08, 0x7f:
-			if len(c.line) > 0 {
-				_, n := utf8.DecodeLastRune(c.line)
-				c.line = c.line[:len(c.line)-n]
+			c.reset()
+		case captureDiscard:
+			switch b {
+			case 0x07:
+				c.reset()
+			case 0x1b:
+				c.state = captureDiscardEscape
+			case 0x18, 0x1a:
+				c.reset()
 			}
-		default:
-			if b >= 0x20 {
-				c.line = append(c.line, b)
+			i++
+		case captureDiscardEscape:
+			if b == '\\' || b == 0x07 || b == 0x18 || b == 0x1a {
+				c.reset()
+			} else {
+				c.state = captureDiscard
 			}
+			i++
 		}
-		c.lastCR = false
 	}
+	return ready
 }
 
-func (c *CommandCapture) escape(b byte) {
-	switch c.esc {
-	case 1:
-		if b == '[' {
-			c.csi, c.esc = true, 0
-			return
-		}
-		if b == ']' {
-			c.esc = 2 // OSC
-			return
-		}
-		c.esc = 0
-	case 2:
-		if b == 0x07 {
-			c.esc = 0
-		} else if b == 0x1b {
-			c.esc = 3
-		}
-	case 3:
-		if b == '\\' {
-			c.esc = 0
-		} else {
-			c.esc = 2
-		}
-	}
+func (c *CommandCapture) finishPayload() (string, bool) {
+	command, ok := shellhistory.DecodeCommand(string(c.payload))
+	c.reset()
+	return command, ok
 }
 
-func (c *CommandCapture) submit() {
-	command := strings.TrimSpace(string(c.line))
-	c.line = c.line[:0]
-	if command != "" && c.on != nil {
-		c.on(command)
-	}
+func (c *CommandCapture) reset() {
+	c.state = captureScan
+	c.matched = 0
+	c.payload = c.payload[:0]
 }

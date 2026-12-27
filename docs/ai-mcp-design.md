@@ -38,7 +38,7 @@
 | AI 是否放到工具栏 | **MCP 服务不放到会话工具栏**；内置 AI 会话助手放入会话级工具坞，且仅在启用后显示。 |
 | 设置页如何区分 | 设置导航拆分为 `MCP` 与 `AI 助手`：MCP 管理服务、认证、共享安全策略、审计和客户端接入；AI 助手管理内置开关、提供商与 API Key，并只读展示共享策略摘要。 |
 | 模型服务范围 | 四类协议（OpenAI Chat、OpenAI Responses、Anthropic、Gemini），均支持流式/非流式与工具调用；只依赖 HTTP API。 |
-| 多提供商与切换 | 每个提供商独立保存协议、Base URL、模型、流式开关、超时、输出上限和工具轮数；API Key 独立存 bbolt；会话工具坞可快速切换，切换在下一条消息生效。 |
+| 多提供商与切换 | 每个提供商独立保存协议、Base URL、允许不安全 HTTP 开关、模型、流式开关、超时、输出上限和工具轮数；API Key 独立存 bbolt；会话工具坞可快速切换，切换在下一条消息生效。 |
 | 进程形态 | 首选在 mterm 进程内嵌 MCP Server；后续提供 `mterm-mcp` stdio bridge，不直接打开数据库。 |
 | 认证模式 | 支持 `Bearer Token` 与 `匿名`；默认 `Bearer Token`，匿名仅限回环地址并要求显式确认。 |
 | 安全策略 | 支持 `只读`、`审批`、`YOLO`；默认 `审批`，YOLO 必须显式确认；硬安全边界在任何模式都不放开。 |
@@ -139,15 +139,16 @@ type AssistantSettings struct {
 }
 
 type AssistantProviderProfile struct {
-    ID            string // 仅允许字母、数字、点、下划线和连字符，最长 64
-    Name          string // 默认 "模型提供商 <id>"
-    Protocol      string // openai-chat | openai-responses | anthropic | gemini
-    BaseURL       string // 默认按协议推导；仅 HTTPS 或 loopback HTTP
-    Model         string
-    Streaming     *bool  // nil/true 为流式，显式 false 为非流式
-    TimeoutSecs   int    // 默认 60，范围 5..600
-    MaxOutput     int    // 默认 2048，范围 64..32768
-    MaxToolRounds int    // 默认 6，范围 1..16
+    ID                string // 仅允许字母、数字、点、下划线和连字符，最长 64
+    Name              string // 默认 "模型提供商 <id>"
+    Protocol          string // openai-chat | openai-responses | anthropic | gemini
+    BaseURL           string // 默认按协议推导；默认仅 HTTPS 或 loopback HTTP
+    AllowInsecureHTTP bool   // 默认 false；显式开启后才允许非 loopback HTTP
+    Model             string
+    Streaming         *bool  // nil/true 为流式，显式 false 为非流式
+    TimeoutSecs       int    // 默认 60，范围 5..600
+    MaxOutput         int    // 默认 2048，范围 64..32768
+    MaxToolRounds     int    // 默认 6，范围 1..16
 }
 ```
 
@@ -160,7 +161,7 @@ type AssistantProviderProfile struct {
 | `anthropic` | `https://api.anthropic.com` | `/v1/messages` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `/models/<model>:generateContent` 或 `:streamGenerateContent?alt=sse` |
 
-模型服务地址校验拒绝非 HTTPS 的非 loopback 地址、URL 用户信息、查询串和片段；允许 `http://127.0.0.1`、`http://localhost`、`http://[::1]` 用于本地模型服务。
+模型服务地址校验默认拒绝非 HTTPS 的非 loopback 地址，并始终拒绝 URL 用户信息、查询串和片段；默认允许 `http://127.0.0.1`、`http://localhost`、`http://[::1]` 用于本地模型服务。设置页为每个提供商提供默认关闭的“允许不安全的 HTTP 连接”开关；显式开启后允许非 loopback HTTP 地址，但不会关闭或放宽 HTTPS 证书校验。
 
 Token 存储：
 
@@ -264,7 +265,8 @@ Token 存储：
 - 在 `sessionToolbar` 的“文件管理 / 隧道”之后增加 AI 图标，只有启用内置助手时才显示。
 - 点击后打开当前窗格的右侧 `sessionDock`，与“文件管理 / 隧道”一样成为工具坞标签；关闭后不影响终端。
 - 工具坞顶部提供模型提供商快捷切换器，显示当前 `提供商 / 模型`；切换只影响下一条消息，运行中的回合继续使用开始时捕获的提供商；运行期间禁用切换。
-- 对话区保留多轮消息，支持流式增量显示、非流式完整显示、停止当前请求、清空对话、错误横幅和工具调用/结果卡片。
+- 对话区保留多轮消息，支持流式增量显示、非流式完整显示、停止当前请求、清空对话、错误横幅和工具调用/结果卡片；模型回复按 GitHub 风格 Markdown 实时渲染标题、列表、表格、链接和代码块，完整回复右上角提供复制按钮，始终复制渲染前的 Markdown 原文。
+- AI 工具坞只跟随“通用 → 应用字体”配置，并按应用基础字号派生标题、正文、控件与辅助信息层级；终端字体完全独立，Markdown 代码块继续使用等宽字体。
 - 输入框支持多行输入，`Ctrl/Cmd+Enter` 发送；发送后清空输入，停止时保留已生成的部分回复并标记为中断。
 - 工具坞显示当前标签、窗格和目标主机上下文，允许切换目标主机；终端选区、滚动缓冲区和命令历史不会自动发送给模型，必须由用户通过“采集当前终端选区”“引用最近命令历史”显式附加；同时提供复制上下文档（仅显式采集内容）与清除附件。
 - 会话级助手的所有工具调用统一通过 `AIService.ExecuteTool` 执行，复用同一套只读/审批/YOLO 策略、全局审批队列、硬安全边界、审计和运维执行端口，不另建直接 SSH 通道。
@@ -293,7 +295,7 @@ Token 存储：
 - 统一支持流式与非流式；当提供商忽略 `stream=true` 返回 JSON 时按 JSON 解析，避免兼容服务器失败。
 - 所有 HTTP 响应大小有上限，SSE 单行大小有上限；错误响应正文截断后脱敏，绝不包含 API Key。
 - 401/403 → `model_auth_failed`；429 → `model_rate_limited`；5xx 或网络失败 → `model_unavailable`；畸形响应 → `model_bad_response`。
-- HTTP 客户端拒绝自动跟随重定向，防止密钥或请求体被转发到未配置目标；Base URL 只允许 HTTPS 或 loopback HTTP。
+- HTTP 客户端拒绝自动跟随重定向，防止密钥或请求体被转发到未配置目标；Base URL 默认只允许 HTTPS 或 loopback HTTP，非 loopback HTTP 必须由提供商显式开启不安全 HTTP 开关。
 - 请求超时由提供商配置控制；取消/超时通过 `context` 传播到 HTTP 请求与流式读取，应用层映射为 `cancelled` / `remote_timeout`。
 - 单次请求的工具调用数、单轮工具轮数、历史消息数、会话消息数和工具结果大小均有上限；工具结果回传给模型前做结构化截断。
 - 模型轮次与工具调用写入审计（`assistant.model` 及对应工具记录），摘要包含提供商、协议、模型和消息/工具数量，不包含 API Key。

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	osuser "os/user"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"mterm/internal/domain/model"
+	"mterm/internal/infrastructure/shellhistory"
 )
 
 func TestOpenSSHEndToEndShellResizeAndClose(t *testing.T) {
@@ -105,10 +107,24 @@ Subsystem sftp internal-sftp
 	if user == "" {
 		t.Skip("cannot determine current user for OpenSSH fixture")
 	}
+	const historyToken = "e2e-token-0123456789abcdef"
+	probe, err := DialClient(context.Background(), DialOptions{
+		Host:     model.Host{Addr: "127.0.0.1", Port: port, User: user, Auth: model.AuthKey},
+		Identity: string(identity), HostKey: ssh.FixedHostKey(hostPub), Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("dial OpenSSH probe: %v\nsshd log:\n%s", err, logs.String())
+	}
+	historyEnabled := isBashLoginShell(probe.Client())
+	_ = probe.Close()
+	shellHistoryToken := ""
+	if historyEnabled {
+		shellHistoryToken = historyToken
+	}
 	conn, err := Dial(context.Background(), DialOptions{
 		Host:     model.Host{Addr: "127.0.0.1", Port: port, User: user, Auth: model.AuthKey},
 		Identity: string(identity), HostKey: ssh.FixedHostKey(hostPub), Timeout: 10 * time.Second,
-		Cols: 80, Rows: 24,
+		Cols: 80, Rows: 24, ShellHistoryToken: shellHistoryToken,
 	})
 	if err != nil {
 		t.Fatalf("dial OpenSSH: %v\nsshd log:\n%s", err, logs.String())
@@ -117,14 +133,34 @@ Subsystem sftp internal-sftp
 	if err := conn.Resize(100, 30); err != nil {
 		t.Fatalf("resize: %v", err)
 	}
-	if _, err := conn.Write([]byte("printf 'MTERM_E2E_OK\\n'\n")); err != nil {
-		t.Fatal(err)
+	inputs := []string{"printf 'MTERM_E2E_OK\\n'\n"}
+	if historyEnabled {
+		inputs = []string{
+			"# ignored comment\r",
+			"ec\tMTERM_E2E_OK\r",
+			"ec\tMTERM_SECOND_OK\r",
+			"if true; then\r",
+			"expr 20 + 22\r",
+			"fi\r",
+		}
+	}
+	for _, input := range inputs {
+		if _, err := conn.Write([]byte(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefix := string(shellhistory.MarkerPrefix(historyToken))
+	shellDone := func(got string) bool {
+		if !historyEnabled {
+			return strings.Contains(got, "MTERM_E2E_OK")
+		}
+		return strings.Contains(got, "42") && len(extractBashCommands(got, prefix)) >= 3
 	}
 	output := make(chan string, 1)
 	go func() {
 		var got strings.Builder
 		buf := make([]byte, 4096)
-		for !strings.Contains(got.String(), "MTERM_E2E_OK") {
+		for !shellDone(got.String()) {
 			n, err := conn.Read(buf)
 			if n > 0 {
 				got.Write(buf[:n])
@@ -138,8 +174,19 @@ Subsystem sftp internal-sftp
 	}()
 	select {
 	case got := <-output:
-		if !strings.Contains(got, "MTERM_E2E_OK") {
+		if !shellDone(got) {
 			t.Fatalf("shell output = %q; sshd log:\n%s", got, logs.String())
+		}
+		if historyEnabled {
+			gotCommands := extractBashCommands(got, prefix)
+			wantCommands := []string{
+				"echo MTERM_E2E_OK",
+				"echo MTERM_SECOND_OK",
+				"if true; then\nexpr 20 + 22\nfi",
+			}
+			if !reflect.DeepEqual(gotCommands, wantCommands) {
+				t.Fatalf("captured commands = %#v, want %#v; output=%q", gotCommands, wantCommands, got)
+			}
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("shell did not produce output; sshd log:\n%s", logs.String())
@@ -151,6 +198,29 @@ Subsystem sftp internal-sftp
 	case <-conn.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("session did not finish after close")
+	}
+}
+
+func extractBashCommands(raw, prefix string) []string {
+	var commands []string
+	for offset := 0; ; {
+		start := strings.Index(raw[offset:], prefix)
+		if start < 0 {
+			return commands
+		}
+		start += offset
+		rest := raw[start+len(prefix):]
+		end := strings.IndexByte(rest, '\a')
+		if st := strings.Index(rest, "\x1b\\"); end < 0 || st >= 0 && st < end {
+			end = st
+		}
+		if end < 0 {
+			return commands
+		}
+		if command, ok := shellhistory.DecodeCommand(rest[:end]); ok {
+			commands = append(commands, command)
+		}
+		offset = start + len(prefix) + end + 1
 	}
 }
 

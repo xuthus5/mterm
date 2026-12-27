@@ -107,6 +107,9 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	cfg.SideWidth = 310
 	cfg.FilePanelWidth = 480
 	cfg.Nav = 2
+	cfg.AppFontFamily = "Noto Serif CJK SC, serif"
+	cfg.AppFontSize = 14
+	cfg.FontFamily = "Fira Code"
 	cfg.FontSize = 15
 	cfg.LocalShell = "/usr/bin/zsh"
 	cfg.Scrollback = 1 << 21
@@ -115,6 +118,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 	cfg.OSC52Read = model.OSC52Ask
 	cfg.Reconnect = true
 	cfg.HistoryEnabled = true
+	cfg.HistoryMaxEntries = 2500
 	cfg.ReduceMotion = true
 	cfg.CloseBehavior = model.CloseBehaviorTray
 	cfg.ReconnectContent = model.ReconnectContentPreserve
@@ -146,6 +150,14 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 		if bytes.Contains(b.Get([]byte(settingsUI)), []byte(`"terminalTheme"`)) {
 			t.Fatal("terminal theme leaked into settings/ui")
 		}
+		if !bytes.Contains(b.Get([]byte(settingsUI)), []byte(`"appFontFamily"`)) ||
+			bytes.Contains(b.Get([]byte(settingsUI)), []byte(`"fontFamily"`)) {
+			t.Fatalf("application font was not isolated in settings/ui: %s", b.Get([]byte(settingsUI)))
+		}
+		if !bytes.Contains(b.Get([]byte(settingsTerminal)), []byte(`"fontFamily"`)) ||
+			bytes.Contains(b.Get([]byte(settingsTerminal)), []byte(`"appFontFamily"`)) {
+			t.Fatalf("terminal font was not isolated in settings/terminal: %s", b.Get([]byte(settingsTerminal)))
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -168,6 +180,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 
 	invalid := model.DefaultSettings()
 	invalid.SideWidth = 1
+	invalid.AppFontSize = 200
 	invalid.FontSize = 200
 	invalid.LocalShell = "bad\x00shell"
 	invalid.RightClickAction = "invalid"
@@ -184,7 +197,7 @@ func TestSettingsGroupsRoundTripAndNormalize(t *testing.T) {
 		t.Fatal(err)
 	}
 	def := model.DefaultSettings()
-	if fixed.SideWidth != def.SideWidth || fixed.FontSize != def.FontSize || fixed.LocalShell != def.LocalShell ||
+	if fixed.SideWidth != def.SideWidth || fixed.AppFontSize != def.AppFontSize || fixed.FontSize != def.FontSize || fixed.LocalShell != def.LocalShell ||
 		fixed.RightClickAction != def.RightClickAction ||
 		fixed.CloseBehavior != def.CloseBehavior || fixed.Transfer.MaxRetries != def.Transfer.MaxRetries ||
 		fixed.TerminalTheme.Mode != model.TerminalThemeFollowApp || fixed.ThemePreset != "not-a-preset" ||
@@ -222,6 +235,49 @@ func TestLegacyTerminalSettingsWithoutThemeDefaultToFollowApp(t *testing.T) {
 	}
 	if got.ThemePreset != model.ThemePresetNewYork || got.Dark {
 		t.Fatalf("legacy appearance = preset %q dark %v", got.ThemePreset, got.Dark)
+	}
+}
+
+func TestLegacyUISettingsWithoutApplicationFontDefaultToNormalizedFont(t *testing.T) {
+	s, _ := openTestStore(t)
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketSettings))
+		var uiGroup map[string]any
+		if err := json.Unmarshal(b.Get([]byte(settingsUI)), &uiGroup); err != nil {
+			return err
+		}
+		delete(uiGroup, "appFontFamily")
+		delete(uiGroup, "appFontSize")
+		raw, err := encode(uiGroup)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(settingsUI), raw); err != nil {
+			return err
+		}
+		var terminalGroup map[string]any
+		if err := json.Unmarshal(b.Get([]byte(settingsTerminal)), &terminalGroup); err != nil {
+			return err
+		}
+		terminalGroup["fontFamily"] = "Fira Code"
+		terminalGroup["fontSize"] = 18
+		raw, err = encode(terminalGroup)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(settingsTerminal), raw)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AppFontFamily != model.DefaultAppFontFamily || got.AppFontSize != model.DefaultAppFontSize {
+		t.Fatalf("legacy application font = %q/%v", got.AppFontFamily, got.AppFontSize)
+	}
+	if got.FontFamily != "Fira Code" || got.FontSize != 18 {
+		t.Fatalf("legacy terminal font = %q/%v", got.FontFamily, got.FontSize)
 	}
 }
 
@@ -688,7 +744,7 @@ func TestHistoryLimitOrderingAndSearch(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	// Same-millisecond entries must still order by monotonic sequence.
 	for i := 0; i < 3; i++ {
-		if _, err := s.AppendHistory(model.HistoryEntry{HostID: "h1", Command: fmt.Sprintf("cmd-%d", i), At: base}); err != nil {
+		if _, err := s.AppendHistory(model.HistoryEntry{HostID: "h1", Command: fmt.Sprintf("cmd-%d", i), At: base}, MaxHistoryEntries); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -699,7 +755,7 @@ func TestHistoryLimitOrderingAndSearch(t *testing.T) {
 	if len(got) != 3 || got[0].Command != "cmd-2" || got[2].Command != "cmd-0" {
 		t.Fatalf("same-millisecond order = %+v", got)
 	}
-	if _, err := s.AppendHistory(model.HistoryEntry{HostID: "h2", Command: "ls -la", At: base.Add(time.Second)}); err != nil {
+	if _, err := s.AppendHistory(model.HistoryEntry{HostID: "h2", Command: "ls -la", At: base.Add(time.Second)}, MaxHistoryEntries); err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.SearchHistory("h2", "ls", 10)
@@ -715,7 +771,7 @@ func TestHistoryLimitOrderingAndSearch(t *testing.T) {
 	}
 
 	for i := 0; i < MaxHistoryEntries+5; i++ {
-		if _, err := s.AppendHistory(model.HistoryEntry{HostID: "bulk", Command: fmt.Sprintf("bulk-%d", i), At: base.Add(time.Duration(i+2) * time.Second)}); err != nil {
+		if _, err := s.AppendHistory(model.HistoryEntry{HostID: "bulk", Command: fmt.Sprintf("bulk-%d", i), At: base.Add(time.Duration(i+2) * time.Second)}, MaxHistoryEntries); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -756,7 +812,7 @@ func TestHistoryConcurrentSameMillisecondAppend(t *testing.T) {
 			for i := 0; i < perWriter; i++ {
 				if _, err := s.AppendHistory(model.HistoryEntry{
 					HostID: "h1", Command: fmt.Sprintf("cmd-%d-%d", writer, i), At: base,
-				}); err != nil {
+				}, MaxHistoryEntries); err != nil {
 					errs <- err
 					return
 				}
@@ -792,6 +848,77 @@ func TestHistoryConcurrentSameMillisecondAppend(t *testing.T) {
 		if entries[i-1].At.After(entries[i].At) {
 			t.Fatalf("history is not chronological at %d", i)
 		}
+	}
+}
+
+func TestHistoryDeduplicatesByHostAndMovesToNewest(t *testing.T) {
+	s, _ := openTestStore(t)
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	appendEntry := func(hostID, command string, at time.Time) {
+		t.Helper()
+		if _, err := s.AppendHistory(model.HistoryEntry{HostID: hostID, Command: command, At: at}, 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEntry("h1", "tail -n 20 app.log", base)
+	appendEntry("h1", "pwd", base.Add(time.Millisecond))
+	appendEntry("h2", "tail -n 20 app.log", base.Add(2*time.Millisecond))
+	appendEntry("h1", "tail -n 20 app.log", base.Add(3*time.Millisecond))
+
+	got, err := s.SearchHistory("h1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Command != "tail -n 20 app.log" || got[1].Command != "pwd" {
+		t.Fatalf("h1 history = %+v", got)
+	}
+	if got[0].At != base.Add(3*time.Millisecond) {
+		t.Fatalf("deduplicated command time = %s, want newest", got[0].At)
+	}
+	other, err := s.SearchHistory("h2", "", 10)
+	if err != nil || len(other) != 1 || other[0].Command != "tail -n 20 app.log" {
+		t.Fatalf("h2 history = %+v, %v", other, err)
+	}
+	all, err := s.History()
+	if err != nil || len(all) != 3 {
+		t.Fatalf("stored history count = %d, %v; want 3", len(all), err)
+	}
+}
+
+func TestHistoryCustomLimitAndLegacyDuplicateSearch(t *testing.T) {
+	s, _ := openTestStore(t)
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for i := 0; i < 8; i++ {
+		entry := model.HistoryEntry{
+			HostID: "h1", Command: fmt.Sprintf("cmd-%d", i), At: base.Add(time.Duration(i) * time.Millisecond),
+		}
+		if _, err := s.AppendHistory(entry, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 || all[0].Command != "cmd-5" || all[2].Command != "cmd-7" {
+		t.Fatalf("limited history = %+v", all)
+	}
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketHistory))
+		duplicate := model.HistoryEntry{
+			ID: "legacy-duplicate", HostID: "h1", Command: "cmd-7",
+			Source: "terminal", At: base.Add(20 * time.Millisecond),
+		}
+		return putJSONBytes(b, historyKey(21, 999), duplicate)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SearchHistory("h1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Command != "cmd-7" || got[1].Command != "cmd-6" || got[2].Command != "cmd-5" {
+		t.Fatalf("deduplicated search = %+v", got)
 	}
 }
 
@@ -1018,7 +1145,7 @@ func TestMissingBucketReturnsCorruptError(t *testing.T) {
 	if _, err := s.ActiveTab(); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("ActiveTab with missing meta bucket = %v, want ErrCorrupt", err)
 	}
-	if _, err := s.AppendHistory(model.HistoryEntry{HostID: "h1", Command: "pwd"}); !errors.Is(err, ErrCorrupt) {
+	if _, err := s.AppendHistory(model.HistoryEntry{HostID: "h1", Command: "pwd"}, MaxHistoryEntries); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("AppendHistory with missing meta bucket = %v, want ErrCorrupt", err)
 	}
 }
@@ -1208,7 +1335,7 @@ func TestClosedStoreAndConcurrentAccess(t *testing.T) {
 					errs <- err
 					return
 				}
-				if _, err := s.AppendHistory(model.HistoryEntry{HostID: id, Command: "pwd"}); err != nil {
+				if _, err := s.AppendHistory(model.HistoryEntry{HostID: id, Command: "pwd"}, MaxHistoryEntries); err != nil {
 					errs <- err
 					return
 				}

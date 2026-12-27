@@ -57,6 +57,15 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 		v.CloseBehavior = def.CloseBehavior
 		warn("关闭主窗口行为")
 	}
+	v.AppFontFamily = strings.TrimSpace(v.AppFontFamily)
+	if v.AppFontFamily == "" || len(v.AppFontFamily) > 512 || strings.ContainsFunc(v.AppFontFamily, unicode.IsControl) {
+		v.AppFontFamily = def.AppFontFamily
+		warn("应用字体")
+	}
+	if v.AppFontSize < MinAppFontSize || v.AppFontSize > MaxAppFontSize {
+		v.AppFontSize = def.AppFontSize
+		warn("应用字号")
+	}
 	// TerminalConfigVersion 1 shipped JetBrains Mono at 13 DIPs. Upgrade an
 	// untouched default block once while preserving any user customization.
 	if v.TerminalConfigVersion < terminalConfigVersion {
@@ -144,6 +153,10 @@ func normalizeSettingsTheme(v Settings, legacyTheme bool) (Settings, []string) {
 	if v.KeepaliveFails < 1 || v.KeepaliveFails > 20 {
 		v.KeepaliveFails = def.KeepaliveFails
 		warn("keepalive 失败阈值")
+	}
+	if v.HistoryMaxEntries < 1 || v.HistoryMaxEntries > HistoryMaxEntries {
+		v.HistoryMaxEntries = def.HistoryMaxEntries
+		warn("历史记录上限")
 	}
 	t := v.Transfer
 	if t.ConfigVersion == 0 {

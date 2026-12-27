@@ -12,21 +12,76 @@ import (
 	"mterm/internal/domain/model"
 )
 
-// AppendHistory records one entry and trims the oldest records in the same
-// transaction so the bucket never exceeds MaxHistoryEntries.
-func (s *Store) AppendHistory(entry model.HistoryEntry) (model.HistoryEntry, error) {
+func historyIdentity(hostID, command string) string {
+	return hostID + "\x00" + command
+}
+
+func loadHistoryIndex(b *bolt.Bucket) (map[string]string, [][]byte, error) {
+	index := map[string]string{}
+	var duplicates [][]byte
+	cursor := b.Cursor()
+	for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
+		var entry model.HistoryEntry
+		if err := decode(v, &entry); err != nil {
+			return nil, nil, fmt.Errorf("读取历史记录 %x: %w", k, err)
+		}
+		identity := historyIdentity(entry.HostID, entry.Command)
+		if old, duplicate := index[identity]; duplicate {
+			duplicates = append(duplicates, []byte(old))
+		}
+		index[identity] = string(k)
+	}
+	return index, duplicates, nil
+}
+
+// AppendHistory records one entry, moves an identical command for the same
+// host to the newest position, and trims the bucket in the same transaction.
+func (s *Store) AppendHistory(entry model.HistoryEntry, max int) (model.HistoryEntry, error) {
 	entry.Command = strings.TrimSpace(entry.Command)
 	if entry.Command == "" {
 		return model.HistoryEntry{}, errors.New("命令为空")
+	}
+	if max <= 0 {
+		max = MaxHistoryEntries
 	}
 	if entry.At.IsZero() {
 		entry.At = time.Now()
 	}
 	entry.At = entry.At.UTC()
+
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
 	err := s.update(func(tx *bolt.Tx) error {
 		b, err := requireBucket(tx, bucketHistory)
 		if err != nil {
 			return err
+		}
+		count, err := historyCountTx(tx, b)
+		if err != nil {
+			return err
+		}
+		if !s.historyIndexLoaded {
+			index, duplicates, err := loadHistoryIndex(b)
+			if err != nil {
+				return err
+			}
+			s.historyIndex, s.historyIndexLoaded = index, true
+			for _, key := range duplicates {
+				if err := b.Delete(key); err != nil {
+					return err
+				}
+				count--
+			}
+		}
+		if s.historyIndex == nil {
+			s.historyIndex = map[string]string{}
+		}
+		identity := historyIdentity(entry.HostID, entry.Command)
+		if oldKey, duplicate := s.historyIndex[identity]; duplicate {
+			if err := b.Delete([]byte(oldKey)); err != nil {
+				return err
+			}
+			count--
 		}
 		previous, err := getMetaUint64(tx, metaHistorySeq)
 		if err != nil {
@@ -39,22 +94,32 @@ func (s *Store) AppendHistory(entry model.HistoryEntry) (model.HistoryEntry, err
 		if entry.ID == "" {
 			entry.ID = fmt.Sprintf("hist-%d-%d", entry.At.UnixMilli(), seq)
 		}
-		count, err := historyCountTx(tx, b)
-		if err != nil {
+		key := historyKey(entry.At.UnixMilli(), seq)
+		if err := putJSONBytes(b, key, entry); err != nil {
 			return err
 		}
-		if err := putJSONBytes(b, historyKey(entry.At.UnixMilli(), seq), entry); err != nil {
-			return err
-		}
+		s.historyIndex[identity] = string(key)
 		count++
-		removed, err := trimHistoryBucket(b, count, MaxHistoryEntries)
+		removed, err := trimHistoryBucket(b, count, max, func(_, value []byte) error {
+			var existing model.HistoryEntry
+			if err := decode(value, &existing); err != nil {
+				return err
+			}
+			delete(s.historyIndex, historyIdentity(existing.HostID, existing.Command))
+			return nil
+		})
 		if err != nil {
 			return err
 		}
 		count -= removed
 		return putMetaInt(tx, metaHistoryCount, count)
 	})
-	return entry, err
+	if err != nil {
+		s.historyIndex = nil
+		s.historyIndexLoaded = false
+		return model.HistoryEntry{}, err
+	}
+	return entry, nil
 }
 
 func historyCountTx(tx *bolt.Tx, b *bolt.Bucket) (int, error) {
@@ -79,16 +144,21 @@ func historyCountTx(tx *bolt.Tx, b *bolt.Bucket) (int, error) {
 	return count, nil
 }
 
-func trimHistoryBucket(b *bolt.Bucket, count, max int) (int, error) {
+func trimHistoryBucket(b *bolt.Bucket, count, max int, onDelete func(key, value []byte) error) (int, error) {
 	if max <= 0 {
 		max = MaxHistoryEntries
 	}
 	excess := count - max
 	removed := 0
 	for i := 0; i < excess; i++ {
-		key, _ := b.Cursor().First()
+		key, value := b.Cursor().First()
 		if key == nil {
 			break
+		}
+		if onDelete != nil {
+			if err := onDelete(key, value); err != nil {
+				return removed, err
+			}
 		}
 		if err := b.Delete(key); err != nil {
 			return removed, err
@@ -103,7 +173,9 @@ func (s *Store) TrimHistory(max int) error {
 	if max <= 0 {
 		max = MaxHistoryEntries
 	}
-	return s.update(func(tx *bolt.Tx) error {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	err := s.update(func(tx *bolt.Tx) error {
 		b, err := requireBucket(tx, bucketHistory)
 		if err != nil {
 			return err
@@ -112,12 +184,28 @@ func (s *Store) TrimHistory(max int) error {
 		if err != nil {
 			return err
 		}
-		removed, err := trimHistoryBucket(b, count, max)
+		removed, err := trimHistoryBucket(b, count, max, func(_, value []byte) error {
+			if !s.historyIndexLoaded {
+				return nil
+			}
+			var entry model.HistoryEntry
+			if err := decode(value, &entry); err != nil {
+				return err
+			}
+			delete(s.historyIndex, historyIdentity(entry.HostID, entry.Command))
+			return nil
+		})
 		if err != nil {
 			return err
 		}
 		return putMetaInt(tx, metaHistoryCount, count-removed)
 	})
+	if err != nil {
+		s.historyIndex = nil
+		s.historyIndexLoaded = false
+		return err
+	}
+	return nil
 }
 
 // SearchHistory returns newest-first entries filtered by host and command
@@ -128,6 +216,7 @@ func (s *Store) SearchHistory(host, prefix string, limit int) ([]model.HistoryEn
 	}
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
 	var out []model.HistoryEntry
+	seen := map[string]struct{}{}
 	err := s.view(func(tx *bolt.Tx) error {
 		b, err := requireBucket(tx, bucketHistory)
 		if err != nil {
@@ -145,6 +234,11 @@ func (s *Store) SearchHistory(host, prefix string, limit int) ([]model.HistoryEn
 			if prefix != "" && !strings.HasPrefix(strings.ToLower(entry.Command), prefix) {
 				continue
 			}
+			identity := historyIdentity(entry.HostID, entry.Command)
+			if _, duplicate := seen[identity]; duplicate {
+				continue
+			}
+			seen[identity] = struct{}{}
 			out = append(out, entry)
 		}
 		return nil

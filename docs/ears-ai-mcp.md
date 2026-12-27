@@ -94,7 +94,7 @@
 |---|---|---|---|---|---|
 | AI-ASSIST-001 | 2 | P0 | 当用户在“设置 → AI 助手”管理模型提供商时，系统必须支持添加、编辑、复制、删除多个提供商并选择当前提供商；提供商配置持久化到 `settings/ai-assistant`，删除提供商必须二次确认并同步清除其 bbolt API Key。 | done | `TestAssistantMultiProviderStorageAndSwitching`、`TestAIAssistantSettingsProviderCRUDAndKeyStorage` |
 | AI-ASSIST-002 | 2 | P0 | 当内置助手调用模型服务时，系统必须支持 `openai-chat`、`openai-responses`、`anthropic`、`gemini` 四类协议，每类协议均支持流式与非流式响应、文本增量和工具调用/结果映射，并能正确解析 SSE 与 JSON。 | done | `TestOpenAIChatStreamingAndNonStreaming`、`TestOpenAIResponsesProtocol`、`TestAnthropicProtocol`、`TestGeminiProtocol`、`TestModelAPINonStreamingFallsBackWhenServerReturnsSSE` |
-| AI-ASSIST-003 | 2 | P0 | 模型访问必须只通过用户配置的 HTTP API 完成，不读取、不调用任何本机 AI CLI 工具；Base URL 只允许 HTTPS 或 loopback HTTP，HTTP 客户端不得跟随重定向，取消/超时必须传播并释放请求。 | done | `TestAssistantProviderValidationAndCorruptionStatus`、`TestModelAPIRedirectCancellationAndValidation` |
+| AI-ASSIST-003 | 2 | P0 | 模型访问必须只通过用户配置的 HTTP API 完成，不读取、不调用任何本机 AI CLI 工具；Base URL 默认只允许 HTTPS 或 loopback HTTP，只有用户为提供商显式开启不安全 HTTP 开关后才允许非 loopback HTTP，且不得放宽 HTTPS 证书校验；HTTP 客户端不得跟随重定向，取消/超时必须传播并释放请求。 | done | `TestAssistantProviderValidationAndCorruptionStatus`、`TestAssistantProviderAllowsExplicitInsecureHTTP`、`TestModelAPIHTTPValidationHonorsProviderOptIn`、`TestAIAssistantSettingsInsecureHTTPToggleAndPersistence` |
 | AI-ASSIST-004 | 2 | P0 | 模型 API Key 必须直接写入 bbolt `credentials` bucket（`assistant#provider#<id>#api_key`），不得写入系统钥匙串、普通设置 JSON、日志或审计；设置页只显示已配置/未配置且密钥输入必须为密码字段；保存/清除/删除提供商必须同步更新密钥。 | done | `TestAssistantMultiProviderStorageAndSwitching`、`TestAIAssistantSettingsProviderCRUDAndKeyStorage`、`TestAIAssistantSettingsPageLayoutAndAccessibility` |
 | AI-ASSIST-005 | 2 | P0 | 会话工具坞必须提供多轮聊天界面：显示用户/助手/工具消息和提供商标识，支持流式增量显示、非流式显示、`Ctrl/Cmd+Enter` 或按钮发送、停止当前请求并保留部分回复、清空会话以及错误横幅。 | done | `TestAIAssistantChatDockStreamingStopResetAndErrors`、`TestAIAssistantChatKeyboardSend` |
 | AI-ASSIST-006 | 2 | P0 | 会话工具坞顶部必须显示当前“提供商 / 模型”并支持快速切换；切换在下一条消息生效，运行中禁用切换且当前回合继续使用开始时捕获的提供商；切换不丢失协议中立的历史消息。 | done | `TestAssistantMultiProviderStorageAndSwitching`、`TestAIAssistantDockToolCallsAndQuickProviderSwitch` |
@@ -113,6 +113,7 @@
 | AI-UI-004 | 2 | P0 | 当内置 AI 会话助手启用时，系统必须在会话工具栏“文件管理/隧道”之后提供 AI 入口，并在右侧会话工具坞以独立 AI 标签打开/关闭，不改变终端、文件管理和隧道现有行为。 | done | `TestAIAssistantToolbarAndDock` |
 | AI-UI-005 | 2 | P0 | 当内置 AI 会话助手打开时，工具坞必须显示当前标签/窗格/主机上下文、提供商快捷切换器、多轮消息、流式状态、停止/清空和输入框；终端缓冲区、选择文本和命令历史默认不得自动发送，必须由用户显式操作。 | done | `TestAIAssistantContextAndPrivacy`、`TestAIAssistantChatDockStreamingStopResetAndErrors`、`TestAIAssistantChatLayoutAtNarrowWidth` |
 | AI-UI-006 | 1 | P1 | 当 AI 设置页展示最近审计记录时，列表必须复用统一 list helper、固定列宽和 Tooltip；长请求、主机名或命令不得覆盖相邻列或越出视口。 | done | `TestAIAuditListLayout`、`TestAIListLayoutNoOverlap` |
+| AI-UI-007 | 2 | P1 | 当 AI 工具坞显示模型回复时，必须只跟随“通用 → 应用字体”设置并保持标题、正文、控件与辅助信息的统一层级，不得受“终端 → 终端字体”影响；回复必须按 GitHub 风格 Markdown 实时渲染而非显示源代码，完整回复右上角必须提供复制按钮且始终复制原始 Markdown。 | done | `TestAIAssistantDockTypographyUsesConfiguredFamilyAndUINormalizedSizes`、`TestAIAssistantRendersMarkdownAndCopiesOriginalSource`、`TestAIAssistantStreamingMarkdownRendersAsItArrives` |
 
 ## 6. 审计与持久化
 

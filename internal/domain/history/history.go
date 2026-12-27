@@ -13,8 +13,12 @@ import (
 	"mterm/internal/domain/security"
 )
 
-// MaxEntries is the maximum number of commands retained by mterm.
-const MaxEntries = 10000
+const (
+	// DefaultMaxEntries is the default number of commands retained.
+	DefaultMaxEntries = model.HistoryDefaultMaxEntries
+	// MaxEntries is the hard upper bound for retained command history.
+	MaxEntries = model.HistoryMaxEntries
+)
 
 var secretCommand = regexp.MustCompile(`(?i)(password|passwd|passphrase|token|api[_-]?key|secret)\s*[=:]\s*\S+|curl\s+[^\n]*\s-[uU]\s+\S+`)
 

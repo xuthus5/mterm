@@ -102,6 +102,9 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 		if services != nil && services.AI != nil {
 			services.AI.Close()
 		}
+		if services != nil && services.History != nil {
+			services.History.Close()
+		}
 		if logCloser != nil {
 			closeErr = errors.Join(closeErr, logCloser())
 		}
@@ -160,8 +163,8 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 				return res.Light, res.Dark, res.Warnings
 			})
 		},
-		CommandCapture: func(conn io.ReadWriteCloser, on func(string)) io.ReadWriteCloser {
-			return terminalx.NewCommandCapture(conn, on)
+		CommandCapture: func(conn io.ReadWriteCloser, token string, on func(string)) io.ReadWriteCloser {
+			return terminalx.NewCommandCapture(conn, token, on)
 		},
 		SessionMarker: sessionmarker.New(filepath.Join(dir, sessionmarker.FileName)),
 		BuildInfo:     build,

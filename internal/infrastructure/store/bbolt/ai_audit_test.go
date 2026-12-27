@@ -27,7 +27,7 @@ func TestAISettingsRoundTripAndNormalize(t *testing.T) {
 		BuiltinAssistantEnabled: true, ActiveProviderID: "provider-a",
 		Providers: []model.AssistantProviderProfile{{
 			ID: "provider-a", Name: "Primary", Protocol: model.AssistantProtocolOpenAIResponses,
-			BaseURL: "https://models.example/v1", Model: "gpt-test",
+			BaseURL: "http://models.example/v1", AllowInsecureHTTP: true, Model: "gpt-test",
 			Streaming: model.AssistantBoolPtr(false), TimeoutSecs: 90,
 			MaxOutput: 4096, MaxToolRounds: 5,
 		}},

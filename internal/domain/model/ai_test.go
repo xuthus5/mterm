@@ -128,6 +128,28 @@ func TestAssistantSettingsNormalizeAndValidate(t *testing.T) {
 	if err := ValidateAssistantProviderProfile(valid); err != nil {
 		t.Fatalf("valid provider rejected: %v", err)
 	}
+	remoteHTTP := valid
+	remoteHTTP.BaseURL = "http://models.example:11434/v1"
+	if err := ValidateAssistantProviderProfile(remoteHTTP); err == nil {
+		t.Fatal("remote HTTP provider was accepted without explicit opt-in")
+	}
+	remoteHTTP.AllowInsecureHTTP = true
+	if err := ValidateAssistantProviderProfile(remoteHTTP); err != nil {
+		t.Fatalf("explicitly allowed remote HTTP provider rejected: %v", err)
+	}
+	normalized, warnings := NormalizeAssistantSettings(AssistantSettings{
+		ActiveProviderID: remoteHTTP.ID,
+		Providers:        []AssistantProviderProfile{remoteHTTP},
+	})
+	if len(warnings) != 0 || !normalized.Providers[0].AllowInsecureHTTP ||
+		normalized.Providers[0].BaseURL != remoteHTTP.BaseURL {
+		t.Fatalf("normalized insecure provider = %+v, warnings=%v", normalized, warnings)
+	}
+	for _, raw := range []string{"ftp://models.example/v1", "https://user:pass@models.example/v1", "models.example/v1"} {
+		if err := ValidateAssistantModelBaseURL(raw, true); err == nil {
+			t.Errorf("insecure opt-in accepted invalid base URL %q", raw)
+		}
+	}
 	invalidCases := []AssistantProviderProfile{
 		func() AssistantProviderProfile { p := valid; p.ID = ""; return p }(),
 		func() AssistantProviderProfile { p := valid; p.ID = "bad id"; return p }(),

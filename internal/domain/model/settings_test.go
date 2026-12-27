@@ -7,6 +7,9 @@ import (
 
 func TestDefaultTerminalFontAndLegacyMigration(t *testing.T) {
 	def := DefaultSettings()
+	if def.AppFontFamily != DefaultAppFontFamily || def.AppFontSize != DefaultAppFontSize {
+		t.Fatalf("default application font = %q/%v", def.AppFontFamily, def.AppFontSize)
+	}
 	if def.FontFamily != "Consolas,'Courier New','Droid Sans Mono', monospace" || def.FontSize != 16 ||
 		def.TerminalConfigVersion != 2 {
 		t.Fatalf("default terminal font = %+v", def)
@@ -32,13 +35,59 @@ func TestDefaultTerminalFontAndLegacyMigration(t *testing.T) {
 	}
 }
 
+func TestApplicationAndTerminalFontNormalization(t *testing.T) {
+	def := DefaultSettings()
+	custom := def
+	custom.AppFontFamily = "Noto Serif CJK SC, serif"
+	custom.AppFontSize = 14
+	custom.FontFamily = "Fira Code"
+	custom.FontSize = 18
+	got, warnings := NormalizeSettings(custom)
+	if got.AppFontFamily != custom.AppFontFamily || got.AppFontSize != 14 ||
+		got.FontFamily != custom.FontFamily || got.FontSize != 18 || len(warnings) != 0 {
+		t.Fatalf("independent fonts normalized to %+v, warnings=%v", got, warnings)
+	}
+
+	invalid := def
+	invalid.AppFontFamily = "bad\x00font"
+	invalid.AppFontSize = MaxAppFontSize + 1
+	got, warnings = NormalizeSettings(invalid)
+	if got.AppFontFamily != def.AppFontFamily || got.AppFontSize != def.AppFontSize || len(warnings) < 2 {
+		t.Fatalf("invalid application font normalized to %+v, warnings=%v", got, warnings)
+	}
+	if got.FontFamily != def.FontFamily || got.FontSize != def.FontSize {
+		t.Fatalf("application font normalization changed terminal font: %+v", got)
+	}
+}
+
 func TestDefaultThemeSettings(t *testing.T) {
 	def := DefaultSettings()
 	if def.ThemePreset != ThemePresetNewYork || def.Dark {
 		t.Fatalf("default appearance = preset %q dark %v", def.ThemePreset, def.Dark)
 	}
+	if def.HistoryMaxEntries != 1000 {
+		t.Fatalf("default history limit = %d, want 1000", def.HistoryMaxEntries)
+	}
 	if def.TerminalTheme != (TerminalThemeSettings{Mode: TerminalThemeFollowApp}) {
 		t.Fatalf("default terminal theme = %+v", def.TerminalTheme)
+	}
+}
+
+func TestHistoryLimitNormalization(t *testing.T) {
+	def := DefaultSettings()
+	for _, invalid := range []int{0, -1, HistoryMaxEntries + 1} {
+		cfg := def
+		cfg.HistoryMaxEntries = invalid
+		got, warnings := NormalizeSettings(cfg)
+		if got.HistoryMaxEntries != HistoryDefaultMaxEntries || len(warnings) == 0 {
+			t.Fatalf("history limit %d normalized to %d with warnings %v", invalid, got.HistoryMaxEntries, warnings)
+		}
+	}
+	cfg := def
+	cfg.HistoryMaxEntries = 2500
+	got, warnings := NormalizeSettings(cfg)
+	if got.HistoryMaxEntries != 2500 || len(warnings) != 0 {
+		t.Fatalf("valid history limit = %d warnings=%v", got.HistoryMaxEntries, warnings)
 	}
 }
 

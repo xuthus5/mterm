@@ -339,7 +339,8 @@ func (s *AssistantService) saveAssistantSettings(settings model.AssistantSetting
 func (s *AssistantService) providerStatus(provider model.AssistantProviderProfile) AssistantProviderStatus {
 	status := AssistantProviderStatus{
 		ID: provider.ID, Name: provider.Name, Protocol: provider.Protocol, BaseURL: provider.BaseURL,
-		Model: provider.Model, Streaming: model.AssistantStreamingEnabled(provider),
+		AllowInsecureHTTP: provider.AllowInsecureHTTP,
+		Model:             provider.Model, Streaming: model.AssistantStreamingEnabled(provider),
 		TimeoutSecs: provider.TimeoutSecs, MaxOutput: provider.MaxOutput, MaxToolRounds: provider.MaxToolRounds,
 		KeyConfigured: s.providerAPIKey(provider.ID) != "",
 	}
@@ -504,9 +505,9 @@ func (s *AssistantService) Chat(ctx context.Context, req AssistantChatRequest, e
 		var streamed strings.Builder
 		resp, callErr := s.model.Chat(callCtx, AssistantModelRequest{
 			ProviderID: provider.ID, ProviderName: provider.Name, Protocol: provider.Protocol,
-			BaseURL: provider.BaseURL, Model: provider.Model, APIKey: apiKey,
-			Streaming: model.AssistantStreamingEnabled(provider),
-			Messages:  messages, Tools: tools, MaxOutput: provider.MaxOutput,
+			BaseURL: provider.BaseURL, AllowInsecureHTTP: provider.AllowInsecureHTTP,
+			Model: provider.Model, APIKey: apiKey, Streaming: model.AssistantStreamingEnabled(provider),
+			Messages: messages, Tools: tools, MaxOutput: provider.MaxOutput,
 		}, func(delta string) {
 			if delta != "" && chatCtx.Err() == nil {
 				streamed.WriteString(delta)

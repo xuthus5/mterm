@@ -145,7 +145,7 @@ func (c *OpenAICompatible) Chat(ctx context.Context, req application.AssistantMo
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := model.ValidateAssistantModelBaseURL(req.BaseURL); err != nil {
+	if err := model.ValidateAssistantModelBaseURL(req.BaseURL, req.AllowInsecureHTTP); err != nil {
 		return application.AssistantModelResponse{}, &application.ToolCallError{Code: ai.ErrCodeModelUnavailable, Message: err.Error()}
 	}
 	if strings.TrimSpace(req.Model) == "" {

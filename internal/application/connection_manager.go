@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -134,7 +136,7 @@ type ConnectionManagerDeps struct {
 	Identities     *IdentityService
 	Prompter       SecretPrompter
 	Shell          ShellPort
-	CommandCapture func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	CommandCapture func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser
 	Hooks          ConnectionHooks
 }
 
@@ -163,7 +165,7 @@ type ConnectionManager struct {
 	identities     *IdentityService
 	prompter       SecretPrompter
 	shell          ShellPort
-	commandCapture func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	commandCapture func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser
 	hooks          ConnectionHooks
 
 	mu          sync.Mutex
@@ -245,7 +247,7 @@ func (m *ConnectionManager) SetTerminalPort(port TerminalPort) {
 }
 
 // SetCommandCapture replaces the command-capture wrapper.
-func (m *ConnectionManager) SetCommandCapture(capture func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser) {
+func (m *ConnectionManager) SetCommandCapture(capture func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser) {
 	if m == nil {
 		return
 	}
@@ -272,6 +274,14 @@ func (m *ConnectionManager) snapshotHooks() ConnectionHooks {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.hooks
+}
+
+func newShellHistoryToken() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(raw[:])
 }
 
 func (m *ConnectionManager) settingsValue() model.Settings {
@@ -480,6 +490,10 @@ func (m *ConnectionManager) dial(key string, attempt *dialAttempt) {
 	if cfg.KeepaliveSecs < 0 || cfg.KeepaliveSecs > 600 {
 		cfg.KeepaliveSecs = model.DefaultSettings().KeepaliveSecs
 	}
+	historyToken := ""
+	if cfg.HistoryEnabled && host.Startup == "" {
+		historyToken = newShellHistoryToken()
+	}
 	prompt := func(kind, message string) (string, error) {
 		return m.promptSecret(attempt.ctx, key, host, kind, message)
 	}
@@ -536,20 +550,21 @@ func (m *ConnectionManager) dial(key string, attempt *dialAttempt) {
 	timeout := time.Duration(cfg.ConnectSecs) * time.Second
 	start := time.Now()
 	conn, err := m.ssh.Dial(attempt.ctx, SSHRequest{
-		Host:            host,
-		Password:        password,
-		Passphrase:      passphrase,
-		Identity:        identity,
-		Certificate:     certificate,
-		HostKey:         verifier,
-		Prompt:          prompt,
-		Agent:           true,
-		AgentForwarding: host.AgentForwarding || cfg.AgentForwarding,
-		Timeout:         timeout,
-		Keepalive:       time.Duration(cfg.KeepaliveSecs) * time.Second,
-		KeepaliveFails:  cfg.KeepaliveFails,
-		Cols:            cols,
-		Rows:            rows,
+		Host:              host,
+		Password:          password,
+		Passphrase:        passphrase,
+		Identity:          identity,
+		Certificate:       certificate,
+		HostKey:           verifier,
+		Prompt:            prompt,
+		Agent:             true,
+		AgentForwarding:   host.AgentForwarding || cfg.AgentForwarding,
+		Timeout:           timeout,
+		Keepalive:         time.Duration(cfg.KeepaliveSecs) * time.Second,
+		KeepaliveFails:    cfg.KeepaliveFails,
+		Cols:              cols,
+		Rows:              rows,
+		ShellHistoryToken: historyToken,
 	})
 	if err != nil {
 		if m.credentials != nil {
@@ -583,7 +598,7 @@ func (m *ConnectionManager) dial(key string, attempt *dialAttempt) {
 	}
 	m.mu.Unlock()
 	m.noteConnected(key)
-	term, err := m.createTerminal(key, host, conn, cfg, false, "")
+	term, err := m.createTerminal(key, host, conn, cfg, false, "", historyToken)
 	if err != nil {
 		m.mu.Lock()
 		if m.conns[key] == conn {
@@ -664,7 +679,7 @@ func (m *ConnectionManager) dial(key string, attempt *dialAttempt) {
 	}()
 }
 
-func (m *ConnectionManager) createTerminal(key string, host model.Host, conn io.ReadWriteCloser, cfg model.Settings, local bool, command string) (Terminal, error) {
+func (m *ConnectionManager) createTerminal(key string, host model.Host, conn io.ReadWriteCloser, cfg model.Settings, local bool, command, historyToken string) (Terminal, error) {
 	m.mu.Lock()
 	terminals := m.terminals
 	commandCapture := m.commandCapture
@@ -674,8 +689,8 @@ func (m *ConnectionManager) createTerminal(key string, host model.Host, conn io.
 	}
 	hooks := m.snapshotHooks()
 	captured := conn
-	if !local && conn != nil && commandCapture != nil {
-		captured = commandCapture(conn, func(commandText string) {
+	if !local && conn != nil && commandCapture != nil && historyToken != "" {
+		captured = commandCapture(conn, historyToken, func(commandText string) {
 			if hook := hooks.OnCommand; hook != nil {
 				hook(key, commandText)
 			}
@@ -1115,7 +1130,7 @@ func (m *ConnectionManager) OpenLocalShell(key, tabKey string) error {
 	m.locals[key] = true
 	delete(m.snapshots, key)
 	m.mu.Unlock()
-	term, err := m.createTerminal(key, model.Host{}, nil, cfg, true, shellPath)
+	term, err := m.createTerminal(key, model.Host{}, nil, cfg, true, shellPath, "")
 	if err != nil {
 		m.emitState(ConnectionState{Key: key, TabKey: tabKey, Status: "failed", Err: err.Error()})
 		return err

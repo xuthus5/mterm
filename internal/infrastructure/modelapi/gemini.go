@@ -219,7 +219,7 @@ type geminiResponse struct {
 }
 
 func (r *Router) chatGemini(ctx context.Context, req application.AssistantModelRequest, onText func(string)) (application.AssistantModelResponse, error) {
-	if err := model.ValidateAssistantModelBaseURL(req.BaseURL); err != nil {
+	if err := model.ValidateAssistantModelBaseURL(req.BaseURL, req.AllowInsecureHTTP); err != nil {
 		return application.AssistantModelResponse{}, &application.ToolCallError{Code: ai.ErrCodeModelUnavailable, Message: err.Error()}
 	}
 	endpoint, err := geminiEndpoint(req.BaseURL, req.Model, req.Streaming)

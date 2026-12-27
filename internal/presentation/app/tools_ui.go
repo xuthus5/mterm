@@ -36,6 +36,9 @@ func (a *app) activeDockMode(key string) string {
 	if a == nil {
 		return ""
 	}
+	if a.sessionDockMode[key] == "history" && a.historyDockOpen[key] {
+		return "history"
+	}
 	if a.sessionDockMode[key] == "ai" && a.aiDockOpen[key] && a.aiAssistantEnabled() {
 		return "ai"
 	}
@@ -103,6 +106,8 @@ func (a *app) closeTunnelDock(key string) {
 			a.sessionDockMode[key] = "ai"
 		} else if a.filePanelOpenForKey(key) {
 			a.sessionDockMode[key] = "files"
+		} else if a.historyDockOpen[key] {
+			a.sessionDockMode[key] = "history"
 		} else {
 			delete(a.sessionDockMode, key)
 		}
@@ -134,6 +139,7 @@ func (a *app) sessionDock() {
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(32), s.Padding(0, 8), s.Gap(2),
 				s.NoShrink(true), s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 				a.sessionDockTab(uiT817, uiT531, iconFiles, mode == "files", func() { a.showFilesDock(key) })
+				a.sessionDockTab(uiT112, uiT1257, iconHistory, mode == "history", func() { a.showHistoryDock(key) })
 				a.sessionDockTab(uiT818, uiT307, iconTunnel, mode == "tunnel", func() { a.showTunnelDock(key) })
 				if a.aiAssistantEnabled() {
 					a.sessionDockTab(uiT973, uiT1005, iconAI, mode == "ai", func() { a.showAIAssistantDock(key) })
@@ -144,6 +150,8 @@ func (a *app) sessionDock() {
 				a.tunnelSessionPanel(key)
 			case "ai":
 				a.aiAssistantPanel(key)
+			case "history":
+				a.historyPanel(key)
 			default:
 				a.sftpPanel()
 			}

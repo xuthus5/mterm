@@ -154,7 +154,7 @@ func TestTerminalViewResizeReachesCapturedConnection(t *testing.T) {
 		t.Skipf("libghostty-vt unavailable: %v", err)
 	}
 	target := &recordingResizeConn{recordingConn: newRecordingConn()}
-	conn := NewCommandCapture(target, nil)
+	conn := NewCommandCapture(target, "", nil)
 	term, err := terminal.New(terminal.Options{Conn: conn, NoExitMessage: true})
 	if err != nil {
 		t.Fatal(err)

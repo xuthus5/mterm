@@ -3,6 +3,8 @@ package application
 import (
 	"io"
 	"time"
+
+	"mterm/internal/domain/model"
 )
 
 // ServicesDeps is the complete dependency set assembled by the composition
@@ -38,7 +40,7 @@ type ServicesDeps struct {
 	MCPServer            MCPServerPort
 	AssistantModel       AssistantModelPort
 	AISessionIdleTimeout time.Duration
-	CommandCapture       func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	CommandCapture       func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser
 	ConnectionHooks      ConnectionHooks
 }
 
@@ -78,6 +80,11 @@ func NewServices(deps ServicesDeps) *Services {
 	hostKeys := NewHostKeyService(deps.HostKeyStore, deps.HostKeyConfirmer)
 	sessions := NewSessionService(deps.Sessions)
 	history := NewHistoryService(deps.History, settings)
+	settings.AddSaveListener(func(old, new model.Settings) {
+		if old.HistoryMaxEntries != new.HistoryMaxEntries {
+			_ = history.Trim()
+		}
+	})
 	macroGroups := NewMacroGroupService(deps.Macros)
 	macros := NewMacroService(deps.Macros, macroGroups)
 	connections := NewConnectionManager(ConnectionManagerDeps{

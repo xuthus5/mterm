@@ -102,20 +102,21 @@ func dialOptions(ctx context.Context, req application.SSHRequest) DialOptions {
 		prompt = func(kind, message string) (string, error) { return req.Prompt(kind, message) }
 	}
 	return DialOptions{
-		Host:            req.Host,
-		Password:        req.Password,
-		Passphrase:      req.Passphrase,
-		Identity:        req.Identity,
-		Certificate:     req.Certificate,
-		HostKey:         hostKeyCallback(ctx, req.HostKey),
-		Prompt:          prompt,
-		Agent:           req.Agent,
-		AgentForwarding: req.AgentForwarding,
-		Timeout:         req.Timeout,
-		Keepalive:       req.Keepalive,
-		KeepaliveFails:  req.KeepaliveFails,
-		Cols:            req.Cols,
-		Rows:            req.Rows,
+		Host:              req.Host,
+		Password:          req.Password,
+		Passphrase:        req.Passphrase,
+		Identity:          req.Identity,
+		Certificate:       req.Certificate,
+		HostKey:           hostKeyCallback(ctx, req.HostKey),
+		Prompt:            prompt,
+		Agent:             req.Agent,
+		AgentForwarding:   req.AgentForwarding,
+		Timeout:           req.Timeout,
+		Keepalive:         req.Keepalive,
+		KeepaliveFails:    req.KeepaliveFails,
+		Cols:              req.Cols,
+		Rows:              req.Rows,
+		ShellHistoryToken: req.ShellHistoryToken,
 	}
 }
 

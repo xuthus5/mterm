@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -316,13 +317,13 @@ func TestSettingsHistoryAndMacroServices(t *testing.T) {
 		t.Fatalf("history search = %+v, %v", found, err)
 	}
 	base := time.Now()
-	for i := 0; i < 10005; i++ {
+	for i := 0; i < model.HistoryDefaultMaxEntries+5; i++ {
 		if _, err := f.services.History.Append(model.HistoryEntry{HostID: "bulk", Command: fmt.Sprintf("cmd-%d", i), At: base.Add(time.Duration(i) * time.Millisecond)}, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 	found, _ = f.services.History.Search("bulk", "", 1)
-	if len(found) != 1 || found[0].Command != "cmd-10004" {
+	if len(found) != 1 || found[0].Command != "cmd-1004" {
 		t.Fatalf("newest bulk history = %+v", found)
 	}
 	if err := f.services.History.Trim(); err != nil {
@@ -344,6 +345,60 @@ func TestSettingsHistoryAndMacroServices(t *testing.T) {
 	}
 	if err := f.services.Macros.Remove("missing"); err == nil {
 		t.Fatal("removing missing macro succeeded")
+	}
+}
+
+func TestHistoryServiceDeduplicatesTrimsAndQueues(t *testing.T) {
+	f := newServiceFixture(t)
+	cfg := model.DefaultSettings()
+	cfg.HistoryEnabled = true
+	cfg.HistoryMaxEntries = 3
+	if err := f.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now()
+	for i, command := range []string{"alpha", "beta", "gamma", "alpha"} {
+		entry, ok, err := f.services.History.Record(model.HistoryEntry{
+			HostID: "h1", Command: command, Source: "terminal",
+			At: base.Add(time.Duration(i) * time.Millisecond),
+		})
+		if err != nil || !ok || entry.ID == "" {
+			t.Fatalf("record %q = %+v, %v, %v", command, entry, ok, err)
+		}
+	}
+	got, err := f.services.History.Search("h1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Command != "alpha" || got[1].Command != "gamma" || got[2].Command != "beta" {
+		t.Fatalf("deduplicated history = %+v", got)
+	}
+
+	f.services.History.Enqueue(model.HistoryEntry{
+		HostID: "h1", Command: "delta", Source: "terminal", At: base.Add(time.Second),
+	})
+	f.services.History.Enqueue(model.HistoryEntry{
+		HostID: "h1", Command: "password=hunter2", Source: "terminal", At: base.Add(2 * time.Second),
+	})
+	f.services.History.Close()
+	got, err = f.services.History.Search("h1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Command != "delta" || got[1].Command != "alpha" || got[2].Command != "gamma" {
+		t.Fatalf("queued history = %+v", got)
+	}
+
+	cfg.HistoryMaxEntries = 2
+	if err := f.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.services.History.Search("h1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Command != "delta" || got[1].Command != "alpha" {
+		t.Fatalf("history after lowering limit = %+v", got)
 	}
 }
 
@@ -787,6 +842,54 @@ func TestConnectionManagerOpenCancelAndAuthCleanup(t *testing.T) {
 	if got := f.services.Connections.State("h1").Status; got != "failed" {
 		t.Fatalf("state after auth failure = %q", got)
 	}
+}
+
+func TestConnectionDialUsesBashHistoryTokenOnlyWhenEnabled(t *testing.T) {
+	f := newServiceFixture(t)
+	host, err := f.services.Hosts.Save(model.Host{
+		Name: "web", Addr: "10.0.0.1", User: "deploy", Auth: model.AuthAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialed := make(chan SSHRequest, 4)
+	f.ssh.DialFunc = func(_ context.Context, req SSHRequest) (SSHConn, error) {
+		dialed <- req
+		return nil, errors.New("stop after capture")
+	}
+	cfg := model.DefaultSettings()
+	cfg.HistoryEnabled = true
+	if err := f.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	f.services.Connections.Open("h1", "h1", host, false)
+	select {
+	case req := <-dialed:
+		if len(req.ShellHistoryToken) != 32 {
+			t.Fatalf("history token length = %d, want 32 hex characters", len(req.ShellHistoryToken))
+		}
+		if _, err := hex.DecodeString(req.ShellHistoryToken); err != nil {
+			t.Fatalf("history token is not hex: %q", req.ShellHistoryToken)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dial with history enabled did not start")
+	}
+	f.services.Connections.Wait()
+
+	cfg.HistoryEnabled = false
+	if err := f.services.Settings.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	f.services.Connections.Open("h1", "h1", host, false)
+	select {
+	case req := <-dialed:
+		if req.ShellHistoryToken != "" {
+			t.Fatalf("disabled history still sent token %q", req.ShellHistoryToken)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dial with history disabled did not start")
+	}
+	f.services.Connections.Wait()
 }
 
 func appCredentialFrom(s *Services, account string) string {

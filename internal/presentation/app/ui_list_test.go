@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"mterm/internal/application/fakes"
 	"mterm/internal/domain/model"
 )
 
@@ -84,19 +85,61 @@ func TestSidebarLongSessionNameStaysWithinSidebar(t *testing.T) {
 
 func TestHistoryLongCommandStaysWithinRow(t *testing.T) {
 	a := uiAppFixture(t)
+	a.filePanelW.Set(280)
 	longCommand := "kubectl " + strings.Repeat("--some-very-long-flag=value ", 8) + "get pods"
 	if _, err := a.services.History.Append(model.HistoryEntry{HostID: "h1", Command: longCommand, Source: "user"}, false); err != nil {
 		t.Fatal(err)
 	}
 	a.openHistory()
-	tt := ui.NewTester(func() { a.view(nil) }, 900, 700)
+	tt := ui.NewTester(func() { a.view(nil) }, 1100, 700)
 	tt.Frame()
 	defer tt.Close()
 
 	command := textAccessInfo(t, tt, longCommand)
 	send := accessInfo(t, tt, uiT097)
 	assertColumnsOrdered(t, "command", command.Bounds, "send", send.Bounds)
-	if send.Bounds.X+send.Bounds.W > 901 {
-		t.Fatalf("history action escapes the dialog: %+v", send.Bounds)
+	if send.Bounds.X+send.Bounds.W > 1101 {
+		t.Fatalf("history action escapes the dock: %+v", send.Bounds)
+	}
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleDialog {
+			t.Fatalf("history opened a dialog instead of the right dock: %+v", info)
+		}
+	}
+}
+
+func TestHistoryDockTogglesAndSendsCommand(t *testing.T) {
+	a, _ := uiAppHarnessFixture(t)
+	if _, err := a.services.History.Append(model.HistoryEntry{
+		HostID: "h1", Command: "tail -n 20 /var/log/app.log", Source: "terminal",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	a.openHistory()
+	if !a.historyDockOpen["h1"] || a.sessionDockMode["h1"] != "history" {
+		t.Fatalf("history dock state = open:%v mode:%q", a.historyDockOpen["h1"], a.sessionDockMode["h1"])
+	}
+	if got := a.historyEntries.Peek(); len(got) != 1 || got[0].Command != "tail -n 20 /var/log/app.log" {
+		t.Fatalf("history dock entries = %+v", got)
+	}
+
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
+	tt.Frame()
+	text := textAccessInfo(t, tt, "tail -n 20 /var/log/app.log")
+	if text.Bounds.X < 640 {
+		t.Fatalf("history is not in the right dock: %+v", text.Bounds)
+	}
+	tt.Close()
+
+	term := fakes.NewTerminal()
+	a.services.Connections.SetTerminal("h1", term)
+	a.sendHistoryCommand("h1", "tail -n 20 /var/log/app.log")
+	if got := string(term.Input); got != "tail -n 20 /var/log/app.log\n" {
+		t.Fatalf("sent history command = %q", got)
+	}
+
+	a.openHistory()
+	if a.historyDockOpen["h1"] || a.sessionDockMode["h1"] != "" {
+		t.Fatalf("second history click did not close dock: open:%v mode:%q", a.historyDockOpen["h1"], a.sessionDockMode["h1"])
 	}
 }

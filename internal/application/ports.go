@@ -85,7 +85,7 @@ type MacroRepository interface {
 
 // HistoryRepository persists bounded, ordered command history.
 type HistoryRepository interface {
-	AppendHistory(entry model.HistoryEntry) (model.HistoryEntry, error)
+	AppendHistory(entry model.HistoryEntry, max int) (model.HistoryEntry, error)
 	TrimHistory(max int) error
 	SearchHistory(host, prefix string, limit int) ([]model.HistoryEntry, error)
 	History() ([]model.HistoryEntry, error)
@@ -197,20 +197,21 @@ type HostKeyVerifier interface {
 
 // SSHRequest is everything needed for one SSH dial.
 type SSHRequest struct {
-	Host            model.Host
-	Password        string
-	Passphrase      string
-	Identity        string
-	Certificate     string
-	HostKey         HostKeyVerifier
-	Prompt          func(kind, message string) (string, error)
-	Agent           bool
-	AgentForwarding bool
-	Timeout         time.Duration
-	Keepalive       time.Duration
-	KeepaliveFails  int
-	Cols            int
-	Rows            int
+	Host              model.Host
+	Password          string
+	Passphrase        string
+	Identity          string
+	Certificate       string
+	HostKey           HostKeyVerifier
+	Prompt            func(kind, message string) (string, error)
+	Agent             bool
+	AgentForwarding   bool
+	Timeout           time.Duration
+	Keepalive         time.Duration
+	KeepaliveFails    int
+	Cols              int
+	Rows              int
+	ShellHistoryToken string
 }
 
 // SSHPort opens interactive shells and independent transports.
@@ -248,22 +249,21 @@ type Terminal interface {
 // TerminalSpec describes one terminal to create. A non-empty Command starts
 // a local command/shell; otherwise Conn supplies the SSH byte stream.
 type TerminalSpec struct {
-	Key            string
-	Host           model.Host
-	Conn           io.ReadWriteCloser
-	Command        []string
-	Settings       model.Settings
-	NoExitMessage  bool
-	OnTitle        func(string)
-	OnDirChange    func(string)
-	OnExit         func(int)
-	OnFocus        func(bool)
-	OnCopy         func(program bool)
-	OpenLink       func(string) bool
-	OnSearch       func(TerminalSearchStatus)
-	OnOSC52Read    func(OSC52Request)
-	OnKey          func(TerminalKeyEvent) bool
-	CommandCapture func(io.ReadWriteCloser, func(string)) io.ReadWriteCloser
+	Key           string
+	Host          model.Host
+	Conn          io.ReadWriteCloser
+	Command       []string
+	Settings      model.Settings
+	NoExitMessage bool
+	OnTitle       func(string)
+	OnDirChange   func(string)
+	OnExit        func(int)
+	OnFocus       func(bool)
+	OnCopy        func(program bool)
+	OpenLink      func(string) bool
+	OnSearch      func(TerminalSearchStatus)
+	OnOSC52Read   func(OSC52Request)
+	OnKey         func(TerminalKeyEvent) bool
 }
 
 // TerminalKeyEvent is a UI-neutral key press passed to a terminal's app-level

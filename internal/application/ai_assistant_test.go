@@ -427,6 +427,61 @@ func TestAssistantProviderValidationAndCorruptionStatus(t *testing.T) {
 	}
 }
 
+func TestAssistantProviderAllowsExplicitInsecureHTTP(t *testing.T) {
+	f := newAITestFixture(t)
+	enableAssistantForTest(t, f, nil)
+	profile := testAssistantProvider("p2", "Remote HTTP", model.AssistantProtocolOpenAIResponses,
+		"http://models.example:11434/v1", "remote-model", true)
+	profile.AllowInsecureHTTP = true
+	saved, err := f.services.Assistant.SaveProvider(profile)
+	if err != nil {
+		t.Fatalf("save explicitly allowed HTTP provider: %v", err)
+	}
+	if !saved.AllowInsecureHTTP || saved.BaseURL != profile.BaseURL {
+		t.Fatalf("saved insecure provider = %+v", saved)
+	}
+	cfg, err := f.services.Settings.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored model.AssistantProviderProfile
+	for _, provider := range cfg.Assistant.Providers {
+		if provider.ID == saved.ID {
+			stored = provider
+		}
+	}
+	if !stored.AllowInsecureHTTP || stored.BaseURL != profile.BaseURL {
+		t.Fatalf("persisted insecure provider = %+v", stored)
+	}
+	if err := f.services.Assistant.SetActiveProvider(saved.ID); err != nil {
+		t.Fatal(err)
+	}
+	status := f.services.Assistant.Status()
+	found := false
+	for _, provider := range status.Providers {
+		if provider.ID == saved.ID {
+			found = true
+			if !provider.AllowInsecureHTTP || !provider.ModelConfigured || provider.ConfigError != "" {
+				t.Fatalf("insecure provider status = %+v", provider)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("insecure provider missing from status: %+v", status)
+	}
+
+	f.assistantModel.Enqueue(assistantTextResponse("ok"), nil)
+	if err := f.services.Assistant.Chat(context.Background(), application.AssistantChatRequest{
+		ConversationID: "conv-insecure-http", Prompt: "hi",
+	}, nil); err != nil {
+		t.Fatalf("chat with explicitly allowed HTTP provider: %v", err)
+	}
+	requests := f.assistantModel.Requests()
+	if len(requests) != 1 || requests[0].BaseURL != profile.BaseURL || !requests[0].AllowInsecureHTTP {
+		t.Fatalf("model request did not carry insecure HTTP opt-in: %+v", requests)
+	}
+}
+
 func TestAssistantStreamingToggleAndToolRoundLimit(t *testing.T) {
 	f := newAITestFixture(t)
 	enableAssistantForTest(t, f, nil)
