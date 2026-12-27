@@ -56,9 +56,8 @@ jobs:
           test -f "${src}/update-linux-${ARCH}.json"
           cp "${src}/update-linux-${ARCH}.json" artifact/
           shopt -s nullglob
-          deltas=("${src}"/*.delta)
+          for delta in "${src}"/*.delta; do cp "${delta}" artifact/; done
           shopt -u nullglob
-          for delta in "${deltas[@]}"; do cp "${delta}" artifact/; done
           if [ -f "${src}/install.sh" ]; then cp "${src}/install.sh" artifact/; fi
           (
             cd artifact
@@ -211,9 +210,8 @@ jobs:
           cp "${src}/mterm-${VERSION}-darwin-${ARCH}.tar.gz" artifact/
           cp "${src}/update-darwin-${ARCH}.json" artifact/
           shopt -s nullglob
-          deltas=("${src}"/*.delta)
+          for delta in "${src}"/*.delta; do cp "${delta}" artifact/; done
           shopt -u nullglob
-          for delta in "${deltas[@]}"; do cp "${delta}" artifact/; done
           if [ -f "${src}/install.sh" ]; then cp "${src}/install.sh" artifact/; fi
           (
             cd artifact
