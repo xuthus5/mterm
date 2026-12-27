@@ -272,6 +272,7 @@ jobs:
             --channel stable \
             --published-at "${published_at}"
       - name: Attest build provenance
+        if: ${{ github.event.repository.private == false }}
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: upload/*
