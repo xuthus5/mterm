@@ -92,8 +92,8 @@ jobs:
           set -euo pipefail
           go tool mygo build -platform "linux/${ARCH}" -version "${VERSION}" -o dist
           src="dist/linux-${ARCH}"
-          tar -tzf "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" | grep -q "plugins/official/linux-${ARCH}/mterm-plugin-k8s-.*\\.mterm-plugin"
-          tar -tzf "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" | grep -q "plugins/official/linux-${ARCH}/mterm-plugin-system-monitor-.*\\.mterm-plugin"
+          tar -tzf "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" | grep -E "plugins/official/linux-${ARCH}/mterm-plugin-k8s-.*\\.mterm-plugin" >/dev/null
+          tar -tzf "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" | grep -E "plugins/official/linux-${ARCH}/mterm-plugin-system-monitor-.*\\.mterm-plugin" >/dev/null
           sh scripts/release-manifest.sh "${src}" "${VERSION}"
           mkdir -p artifact
           cp "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" artifact/
