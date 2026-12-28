@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "mterm.plugin/v1",
+  "id": "io.github.xuthus5.mterm.plugins.system-monitor",
+  "name": "System Monitor",
+  "version": "0.1.0",
+  "description": "Inspect local CPU, memory, swap, uptime, disks, network and top processes without shell commands or telemetry.",
+  "publisher": "mterm",
+  "license": "MIT",
+  "homepage": "https://github.com/xuthus5/mterm",
+  "category": "monitoring",
+  "target": "linux-amd64",
+  "runtime": {
+    "binary": "bin/mterm-plugin-system-monitor",
+    "activation": "lazy",
+    "healthTimeoutMs": 3000
+  },
+  "permissions": ["system:read"],
+  "entries": [
+    {
+      "id": "system-monitor",
+      "location": "session.toolbar",
+      "label": "System Monitor",
+      "icon": "assets/system-monitor.svg",
+      "surface": "session.dock",
+      "scope": "application",
+      "priority": 100
+    }
+  ],
+  "config": {
+    "schema": "config.schema.json"
+  },
+  "update": {
+    "apiVersion": "mterm.plugin-update/v1",
+    "provider": "https-json",
+    "url": "https://github.com/xuthus5/mterm/releases/latest/download/plugin-system-monitor-index.json",
+    "channel": "stable",
+    "automaticChecks": true,
+    "automaticInstall": false
+  },
+  "resources": {
+    "maxLogBytes": 262144,
+    "maxInflight": 8,
+    "requestTimeoutMs": 15000
+  }
+}

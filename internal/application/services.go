@@ -42,6 +42,7 @@ type ServicesDeps struct {
 	AISessionIdleTimeout time.Duration
 	CommandCapture       func(io.ReadWriteCloser, string, func(string)) io.ReadWriteCloser
 	ConnectionHooks      ConnectionHooks
+	PluginManager        PluginManagerPort
 }
 
 // Services groups the application use cases used by the presentation layer.
@@ -69,6 +70,7 @@ type Services struct {
 	Audit          *AuditService
 	Ops            *OpsService
 	Assistant      *AssistantService
+	Plugins        *PluginService
 }
 
 func NewServices(deps ServicesDeps) *Services {
@@ -104,6 +106,7 @@ func NewServices(deps ServicesDeps) *Services {
 		RemoteExec: deps.RemoteExec, IdleTimeout: deps.AISessionIdleTimeout,
 	})
 	assistant := NewAssistantService(aiService, settings, credentials, deps.AssistantModel)
+	pluginsService := NewPluginService(deps.PluginManager)
 	if deps.MCPServer != nil {
 		aiService.SetMCPServerRuntime(deps.MCPServer)
 	}
@@ -118,6 +121,6 @@ func NewServices(deps ServicesDeps) *Services {
 		Shell: deps.Shell, Imports: imports,
 		AI: aiService, Policy: aiService.Policy(), Approval: aiService.Approval(),
 		Audit: aiService.Audit(), Ops: aiService.Ops(),
-		Assistant: assistant,
+		Assistant: assistant, Plugins: pluginsService,
 	}
 }

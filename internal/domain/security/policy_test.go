@@ -37,9 +37,15 @@ func TestLocalPath(t *testing.T) {
 }
 
 func TestRedact(t *testing.T) {
-	in := "password=hunter2 token: abc123 Authorization: Bearer eyJhbGciOiJ\n-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----"
+	in := "password=hunter2 token: abc123 Authorization: Bearer eyJhbGciOiJ\n" +
+		`{"access_token":"access-456","clientSecret":"client-789","Authorization":"Basic dXNlcjpwYXNz","nested":{"privateKey":"pk-000"}}` +
+		"\nAuthorization: Basic YWxpY2U6c2VjcmV0\n" +
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----"
 	got := Redact(in)
-	for _, leaked := range []string{"hunter2", "abc123", "eyJhbGciOiJ", "secret"} {
+	for _, leaked := range []string{
+		"hunter2", "abc123", "eyJhbGciOiJ", "access-456", "client-789",
+		"dXNlcjpwYXNz", "pk-000", "YWxpY2U6c2VjcmV0", "secret",
+	} {
 		if strings.Contains(got, leaked) {
 			t.Fatalf("Redact leaked %q: %q", leaked, got)
 		}

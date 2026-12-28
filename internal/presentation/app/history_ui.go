@@ -27,6 +27,7 @@ func (a *app) showHistoryDock(key string) {
 	if a == nil || key == "" {
 		return
 	}
+	a.pluginPauseDock(key)
 	a.historyDockOpen[key] = true
 	a.sessionDockMode[key] = "history"
 	a.refreshHistoryForKey(key)

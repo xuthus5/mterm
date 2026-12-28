@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kubeconfigPath": {
+      "type": "string",
+      "title": "Kubeconfig path",
+      "description": "Explicit path chosen by the user. The plugin never scans or reads a default kubeconfig in the background.",
+      "placeholder": "/home/user/.kube/config",
+      "maxLength": 1024,
+      "default": ""
+    },
+    "context": {
+      "type": "string",
+      "title": "Kubernetes context",
+      "description": "Context name from the selected kubeconfig.",
+      "maxLength": 512,
+      "default": ""
+    },
+    "namespace": {
+      "type": "string",
+      "title": "Namespace",
+      "description": "A namespace returned by the API server, or __all__ for all namespaces.",
+      "maxLength": 253,
+      "default": ""
+    },
+    "showAllNamespaces": {
+      "type": "boolean",
+      "title": "Show all namespaces",
+      "description": "Use all namespaces allowed by the current context. Cluster-wide list permissions still apply.",
+      "default": false
+    },
+    "refreshIntervalSeconds": {
+      "type": "integer",
+      "title": "Refresh interval (seconds)",
+      "description": "Polling runs only while the panel is visible; closing or disabling the panel performs no requests.",
+      "minimum": 5,
+      "maximum": 120,
+      "default": 15
+    }
+  }
+}

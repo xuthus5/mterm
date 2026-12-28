@@ -62,6 +62,18 @@ func normalizeClient(client ToolClient) ToolClient {
 	return client
 }
 
+func stampPluginAudit(record *model.AIAuditRecord, client ToolClient) {
+	if record == nil || client.PluginID == "" {
+		return
+	}
+	record.PluginID = client.PluginID
+	record.PluginVersion = client.PluginVersion
+	record.PackageDigest = client.PackageDigest
+	record.PluginPublisherFingerprint = client.PublisherFingerprint
+	record.PluginSource = client.Source
+	record.GrantedPermissions = append([]string(nil), client.GrantedPermissions...)
+}
+
 func (s *AIService) writeAudit(record model.AIAuditRecord, enabled bool, retention int) error {
 	if !enabled {
 		return nil
@@ -158,6 +170,7 @@ func (s *AIService) rejectedCall(
 		Status: statusForErrorCode(code), ErrorCode: string(code),
 		DurationMS: meta.DurationMS,
 	}
+	stampPluginAudit(&record, client)
 	if err := s.writeAudit(record, cfg.AuditEnabled, effectiveRetention(cfg)); err != nil && cfg.AuditEnabled {
 		code = ai.ErrCodeAuditUnavailable
 		message = "审计写入失败，已阻止执行"
@@ -251,6 +264,7 @@ func (s *AIService) ExecuteTool(ctx context.Context, rawClient ToolClient, name 
 					Decision: ai.PolicyName(policyOutcome), Status: statusForErrorCode(code), ErrorCode: string(code),
 					DurationMS: durationMS,
 				}
+				stampPluginAudit(&record, client)
 				if auditErr := s.writeAudit(record, cfg.AuditEnabled, effectiveRetention(cfg)); auditErr != nil && cfg.AuditEnabled {
 					code = ai.ErrCodeAuditUnavailable
 					message = "审计写入失败，已阻止执行"
@@ -275,6 +289,7 @@ func (s *AIService) ExecuteTool(ctx context.Context, rawClient ToolClient, name 
 					ErrorCode:  string(ai.ErrCodeApprovalDenied),
 					DurationMS: durationMS,
 				}
+				stampPluginAudit(&record, client)
 				_ = s.writeAudit(record, cfg.AuditEnabled, effectiveRetention(cfg))
 				return ai.ErrorResult(client.RequestID, ai.ErrCodeApprovalDenied, "审批未通过，未执行操作",
 					ai.ResultMeta{DurationMS: durationMS})
@@ -299,6 +314,7 @@ func (s *AIService) ExecuteTool(ctx context.Context, rawClient ToolClient, name 
 			Status: statusForErrorCode(code), ErrorCode: string(code),
 			DurationMS: durationMS,
 		}
+		stampPluginAudit(&record, client)
 		_ = s.writeAudit(record, cfg.AuditEnabled, effectiveRetention(cfg))
 		return ai.ErrorResult(client.RequestID, code, message,
 			ai.ResultMeta{DurationMS: durationMS, Approval: approvalMode})
@@ -313,6 +329,7 @@ func (s *AIService) ExecuteTool(ctx context.Context, rawClient ToolClient, name 
 		Decision: ai.PolicyName(policyOutcome), ApprovalMode: approvalMode,
 		Status: model.AuditStatusExecuting,
 	}
+	stampPluginAudit(&record, client)
 	if err := s.writeAudit(record, cfg.AuditEnabled, effectiveRetention(cfg)); err != nil && cfg.AuditEnabled {
 		return ai.ErrorResult(client.RequestID, ai.ErrCodeAuditUnavailable, "审计写入失败，已阻止执行",
 			ai.ResultMeta{DurationMS: time.Since(start).Milliseconds(), Approval: approvalMode})
@@ -488,6 +505,7 @@ func (s *AIService) ReadResource(ctx context.Context, rawClient ToolClient, uri 
 		Decision: ai.PolicyName(outcome), ApprovalMode: ai.ApprovalAuto,
 		Status: model.AuditStatusExecuting,
 	}
+	stampPluginAudit(&record, client)
 	if err := s.writeAudit(record, cfg.AuditEnabled, effectiveRetention(cfg)); err != nil && cfg.AuditEnabled {
 		return ai.ErrorResult(client.RequestID, ai.ErrCodeAuditUnavailable, "审计写入失败，已阻止执行",
 			ai.ResultMeta{DurationMS: time.Since(start).Milliseconds(), Approval: ai.ApprovalAuto})

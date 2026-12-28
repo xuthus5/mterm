@@ -13,8 +13,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plugins:
+    name: Official plugins (signed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build signed official plugin packages and indexes
+        env:
+          MTERM_OFFICIAL_PLUGIN_PRIVATE_KEY: ${{ secrets.MTERM_OFFICIAL_PLUGIN_PRIVATE_KEY }}
+          MTERM_OFFICIAL_MARKET_PRIVATE_KEY: ${{ secrets.MTERM_OFFICIAL_MARKET_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "${MTERM_OFFICIAL_PLUGIN_PRIVATE_KEY}" || { echo 'MTERM_OFFICIAL_PLUGIN_PRIVATE_KEY secret is required' >&2; exit 1; }
+          test -n "${MTERM_OFFICIAL_MARKET_PRIVATE_KEY}" || { echo 'MTERM_OFFICIAL_MARKET_PRIVATE_KEY secret is required' >&2; exit 1; }
+          asset_base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          sh scripts/build-official-plugins.sh all dist/official-plugins resources "${asset_base}"
+          test "$(find resources -type f -path '*/plugins/official/*/*.mterm-plugin' | wc -l)" -eq 12
+          find dist/official-plugins/plugin-assets -maxdepth 1 -type f | sort
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mterm-official-plugins
+          path: resources
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mterm-official-plugin-assets
+          path: dist/official-plugins/plugin-assets
+          if-no-files-found: error
+
   linux:
     name: Linux (${{ matrix.arch }})
+    needs: plugins
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -30,6 +63,21 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: mterm-official-plugins
+          path: official-plugins
+      - name: Stage embedded official plugins
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          target="linux-${ARCH}"
+          pkg_dir=$(find official-plugins -type d -path "*/plugins/official/${target}" | awk 'NR==1 {print}')
+          test -n "${pkg_dir}" || { echo "missing official plugins for ${target}" >&2; exit 1; }
+          mkdir -p "resources/${target}/plugins/official/${target}"
+          cp "${pkg_dir}"/*.mterm-plugin "resources/${target}/plugins/official/${target}/"
+          test "$(find "resources/${target}/plugins/official/${target}" -name '*.mterm-plugin' | wc -l)" -eq 2
       - name: Resolve version
         id: version
         run: echo "version=$(sh scripts/ci/resolve-version.sh)" >> "$GITHUB_OUTPUT"
@@ -44,6 +92,8 @@ jobs:
           test -n "${MYGO_UPDATER_PRIVATE_KEY}" || { echo 'MYGO_UPDATER_PRIVATE_KEY secret is required' >&2; exit 1; }
           go tool mygo build -platform "linux/${ARCH}" -version "${VERSION}" -o dist
           src="dist/linux-${ARCH}"
+          tar -tzf "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" | grep -q "plugins/official/linux-${ARCH}/mterm-plugin-k8s-.*\\.mterm-plugin"
+          tar -tzf "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" | grep -q "plugins/official/linux-${ARCH}/mterm-plugin-system-monitor-.*\\.mterm-plugin"
           sh scripts/release-manifest.sh "${src}" "${VERSION}"
           mkdir -p artifact
           cp "${src}/mterm-${VERSION}-linux-${ARCH}.tar.gz" artifact/
@@ -74,6 +124,7 @@ jobs:
 
   windows:
     name: Windows (${{ matrix.arch }})
+    needs: plugins
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -85,6 +136,28 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: mterm-official-plugins
+          path: official-plugins
+      - name: Stage embedded official plugins
+        shell: powershell
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = "windows-${env:ARCH}"
+          $pkgDir = Get-ChildItem -LiteralPath 'official-plugins' -Directory -Recurse |
+            Where-Object { $_.FullName -like "*plugins\official\$target" } |
+            Select-Object -First 1
+          if ($null -eq $pkgDir) { throw "Missing staged official plugins for $target" }
+          $dst = Join-Path "resources\${target}\plugins\official" $target
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Get-ChildItem -LiteralPath $pkgDir.FullName -Filter '*.mterm-plugin' -File |
+            Copy-Item -Destination $dst -Force
+          if (@(Get-ChildItem -LiteralPath $dst -Filter '*.mterm-plugin' -File).Count -ne 2) {
+            throw "Expected two official plugin packages for $target"
+          }
       - name: Resolve version
         id: version
         shell: bash
@@ -102,6 +175,10 @@ jobs:
           go tool mygo build -platform "windows/${env:ARCH}" -version "${env:VERSION}" -o dist
           if ($LASTEXITCODE -ne 0) { throw "go tool mygo build failed with exit code $LASTEXITCODE" }
           $src = "dist\windows-${env:ARCH}"
+          $pluginDir = Join-Path $src "plugins\official\windows-${env:ARCH}"
+          if (@(Get-ChildItem -LiteralPath $pluginDir -Filter '*.mterm-plugin' -File -ErrorAction SilentlyContinue).Count -ne 2) {
+            throw "Windows app stage is missing official plugin resources: $pluginDir"
+          }
           $installerName = "mterm-setup-${env:VERSION}-${env:ARCH}.exe"
           foreach ($name in @('mterm.exe', 'ghostty-vt.dll', $installerName)) {
             $file = Join-Path $src $name
@@ -136,6 +213,9 @@ jobs:
             if (-not (Test-Path -LiteralPath $source)) { throw "Missing Windows artifact: $source" }
             Copy-Item -LiteralPath $source -Destination $stage
           }
+          $pluginSource = Join-Path $src 'plugins'
+          if (-not (Test-Path -LiteralPath $pluginSource)) { throw "Missing Windows plugin resources: $pluginSource" }
+          Copy-Item -LiteralPath $pluginSource -Destination $stage -Recurse -Force
           $zip = Join-Path 'artifact' "mterm-${env:VERSION}-windows-${env:ARCH}-portable.zip"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory(
@@ -143,10 +223,12 @@ jobs:
           )
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zip).Path)
           try {
-            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
             foreach ($expected in @('mterm.exe', 'ghostty-vt.dll', 'icon.png', '.mygo-files')) {
               if ($entries -notcontains $expected) { throw "Portable archive is missing $expected" }
             }
+            $pluginEntries = @($entries | Where-Object { $_ -like "plugins/official/windows-${env:ARCH}/*.mterm-plugin" })
+            if ($pluginEntries.Count -lt 2) { throw "Portable archive is missing official plugin packages" }
           } finally {
             $archive.Dispose()
           }
@@ -168,6 +250,7 @@ jobs:
 
   darwin:
     name: macOS (${{ matrix.arch }})
+    needs: plugins
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -183,6 +266,21 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: mterm-official-plugins
+          path: official-plugins
+      - name: Stage embedded official plugins
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          target="darwin-${ARCH}"
+          pkg_dir=$(find official-plugins -type d -path "*/plugins/official/${target}" | awk 'NR==1 {print}')
+          test -n "${pkg_dir}" || { echo "missing official plugins for ${target}" >&2; exit 1; }
+          mkdir -p "resources/${target}/plugins/official/${target}"
+          cp "${pkg_dir}"/*.mterm-plugin "resources/${target}/plugins/official/${target}/"
+          test "$(find "resources/${target}/plugins/official/${target}" -name '*.mterm-plugin' | wc -l)" -eq 2
       - name: Resolve version
         id: version
         run: echo "version=$(sh scripts/ci/resolve-version.sh)" >> "$GITHUB_OUTPUT"
@@ -198,6 +296,7 @@ jobs:
           go tool mygo build -platform "darwin/${ARCH}" -version "${VERSION}" -o dist
           src="dist/darwin-${ARCH}"
           test -d "${src}/mterm.app"
+          test "$(find "${src}/mterm.app" -type f -path "*/plugins/official/darwin-${ARCH}/*.mterm-plugin" | wc -l)" -eq 2
           shopt -s nullglob
           dmgs=("${src}"/*.dmg)
           shopt -u nullglob
@@ -228,7 +327,7 @@ jobs:
 
   publish:
     name: GitHub Release
-    needs: [linux, windows, darwin]
+    needs: [plugins, linux, windows, darwin]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -252,8 +351,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p upload
-          find release-assets -type f -exec cp {} upload/ \;
+          find release-assets -type f \
+            ! -path 'release-assets/mterm-official-plugins/*' \
+            ! -name 'official-plugins.json' \
+            -exec cp {} upload/ \;
           test "$(find upload -maxdepth 1 -type f | wc -l)" -gt 0
+          test "$(find upload -maxdepth 1 -type f -name '*.mterm-plugin' | wc -l)" -eq 12
+          test -f upload/plugin-market-index.json
+          test -f upload/plugin-k8s-index.json
+          test -f upload/plugin-system-monitor-index.json
           ls -lh upload
       - name: Generate release manifest and checksums
         env:

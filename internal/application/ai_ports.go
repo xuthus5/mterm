@@ -240,10 +240,16 @@ type AIAuditRepository interface {
 // ToolClient identifies the caller of a tool/resource invocation and scopes
 // in-memory session approvals to one authenticated client connection.
 type ToolClient struct {
-	AuthMode     string
-	Client       string
-	ConnectionID string
-	RequestID    string
+	AuthMode             string
+	Client               string
+	ConnectionID         string
+	RequestID            string
+	PluginID             string
+	PluginVersion        string
+	PackageDigest        string
+	PublisherFingerprint string
+	Source               string
+	GrantedPermissions   []string
 }
 
 // PendingApproval is one queued L2/L3 request shown in the global approval UI.

@@ -312,6 +312,7 @@ type app struct {
 	sessionClosed          bool
 	sessionPersistTimer    *time.Timer
 	sessionPersistGen      uint64
+	plugins                *pluginUIState
 }
 
 type hostForm struct {
@@ -501,6 +502,7 @@ func newApp() *app {
 		tunnelCfgTarget:        ui.NewSignal("127.0.0.1:80"),
 		tunnelDeleteOpen:       ui.NewSignal(false),
 		tunnelStartConfirmOpen: ui.NewSignal(false),
+		plugins:                newPluginUIState(),
 	}
 	a.settingsForm = newSettingsForm()
 	a.aiForm = newAISettingsForm()
@@ -761,6 +763,7 @@ func (a *app) restoreSessions(records []model.SessionRecord, active int) {
 	a.tabs.Set(tabs)
 	a.tabIdx.Set(active)
 	a.selected.Set(tabs[active].key)
+	a.syncPluginDockActivity()
 }
 
 func (a *app) resumeRecoveredSessions() {
@@ -1049,6 +1052,7 @@ func (a *app) openLocalShellTab() {
 	a.tabs.Set(next)
 	a.tabIdx.Set(len(next) - 1)
 	a.selected.Set(key)
+	a.syncPluginDockActivity()
 	a.tabScroll.ScrollTo(float32(len(next)-1)*tabStep, 0)
 	a.startConnect(key)
 }
@@ -1090,6 +1094,7 @@ func (a *app) openHostKey(key string, reconnect bool) {
 					a.tabs.Set(tabs)
 					a.tabIdx.Set(i)
 					a.refreshVisibleHistory()
+					a.syncPluginDockActivity()
 					if reconnect {
 						a.reconnectDisconnectedPane(paneKey)
 					}
@@ -1119,6 +1124,7 @@ func (a *app) openHostKey(key string, reconnect bool) {
 			if term := a.terminal(active); term != nil {
 				term.Focus()
 			}
+			a.syncPluginDockActivity()
 			return
 		}
 	}
@@ -1180,6 +1186,7 @@ func (a *app) closeTab(i int) {
 		a.stopTunnelsFor(paneKey)
 		a.closeFilePanel(paneKey)
 		a.discardAIAssistantPane(paneKey)
+		a.pluginPauseDock(paneKey)
 	}
 	delete(a.transientHosts, tabs[i].key)
 	next := slices.Delete(slices.Clone(tabs), i, i+1)
@@ -1199,6 +1206,7 @@ func (a *app) closeTab(i int) {
 	}
 	a.persistSessions()
 	a.refreshVisibleHistory()
+	a.syncPluginDockActivity()
 }
 
 func tabOf(key string) string {
@@ -1265,6 +1273,7 @@ func (a *app) setActivePane(key string) {
 		if term := a.terminal(key); term != nil {
 			term.Focus()
 		}
+		a.syncPluginDockActivity()
 		return
 	}
 }
@@ -1302,6 +1311,7 @@ func (a *app) closePane(key string) {
 		a.stopTunnelsFor(key)
 		a.closeFilePanel(key)
 		a.discardAIAssistantPane(key)
+		a.pluginPauseDock(key)
 		nextKeys := slices.Delete(slices.Clone(keys), found, found+1)
 		tabs := slices.Clone(a.tabs.Peek())
 		tabs[i].panes = nextKeys
@@ -1320,6 +1330,7 @@ func (a *app) closePane(key string) {
 		if term := a.terminal(tabs[i].activePane()); term != nil {
 			term.Focus()
 		}
+		a.syncPluginDockActivity()
 		return
 	}
 }
@@ -1997,7 +2008,7 @@ func (a *app) navButton(i int, icon *ui.SVG, label string) {
 		s.TextColor(s.Palette.TextMuted), s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
 		s.Checked(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text), s.BorderColor(s.Palette.Accent), s.FontWeight(s.Medium)),
-	)).OnClick(func() { a.nav.Set(i) }).Children(func() {
+	)).OnClick(func() { a.nav.Set(i); a.syncPluginDockActivity() }).Children(func() {
 		ui.Icon(icon).Style(iconStyle(13))
 		ui.Text(label).Style(listCellStyle(s.FontSize(11), s.MinWidth(0)))
 	})
@@ -2043,6 +2054,7 @@ func (a *app) topBar(win *mygo.Window) {
 		ui.Row().Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(0), s.NoShrink(true)).Children(func() {
 			a.topIconButton(iconTerminal, uiT246, a.openLocalShellTab)
 			ui.Row().Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
+				a.pluginCenterTopBarButton()
 				ui.Dynamic(func() {
 					themeIcon, themeLabel := iconSun, uiT084
 					if !a.dark.Get() {
@@ -2088,19 +2100,18 @@ func (a *app) sessionToolbar(tab tabItem) {
 			return s.Palette.TextMuted
 		}()))
 		ui.Spacer()
-		ui.Show(func() bool { return a.winW.Get() >= a.sideW.Get()+760 }, func() {
-			a.topIconButton(iconCopy, uiT124, a.copyTerminalSelection)
-			a.topIconButton(iconPaste, uiT314, a.pasteIntoTerminal)
-			a.topIconButton(iconClear, uiT264, a.clearActiveTerminal)
-			a.topIconButton(iconSearch, uiT115, a.searchTerminal)
-			a.topIconButton(iconHistory, uiT112, a.openHistory)
-			a.topIconButton(iconFiles, uiT221, func() { a.openSFTP() })
-			a.topIconButton(iconTunnel, uiT307, func() { a.openTunnel() })
-			if a.aiAssistantEnabled() {
-				a.topIconButton(iconAI, uiT974, a.openAIAssistant)
-			}
-			a.topIconButton(iconSplit, uiT104, a.splitCurrentTab)
-		})
+		a.topIconButton(iconCopy, uiT124, a.copyTerminalSelection)
+		a.topIconButton(iconPaste, uiT314, a.pasteIntoTerminal)
+		a.topIconButton(iconClear, uiT264, a.clearActiveTerminal)
+		a.topIconButton(iconSearch, uiT115, a.searchTerminal)
+		a.topIconButton(iconHistory, uiT112, a.openHistory)
+		a.topIconButton(iconFiles, uiT221, func() { a.openSFTP() })
+		a.topIconButton(iconTunnel, uiT307, func() { a.openTunnel() })
+		if a.aiAssistantEnabled() {
+			a.topIconButton(iconAI, uiT974, a.openAIAssistant)
+		}
+		a.topIconButton(iconSplit, uiT104, a.splitCurrentTab)
+		a.sessionPluginToolbar(tab)
 		ui.Button("").Label(uiT237).Tooltip(uiT237).Style(s.Of(
 			s.Width(28), s.Height(28), s.Padding(0), s.NoShrink(true), s.Radius(3), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(s.Transparent), s.BorderWidth(0), s.TextColor(s.Palette.TextMuted), s.Cursor(s.CursorPointer),
@@ -2457,6 +2468,7 @@ func (a *app) closeOtherTabs(key string) {
 			a.stopTunnelsFor(paneKey)
 			a.closeFilePanel(paneKey)
 			a.discardAIAssistantPane(paneKey)
+			a.pluginPauseDock(paneKey)
 		}
 	}
 	next, changed := a.normalizeSessionTitles(next)
@@ -2468,6 +2480,7 @@ func (a *app) closeOtherTabs(key string) {
 	a.selected.Set(next[0].key)
 	a.persistSessions()
 	a.refreshVisibleHistory()
+	a.syncPluginDockActivity()
 }
 
 func (a *app) closeAllTabs() {
@@ -2526,7 +2539,7 @@ func (a *app) sidebar() {
 						s.Justify(s.Start), s.Radius(6), s.Background(s.Transparent), s.BorderWidth(0),
 						s.TextColor(s.Palette.TextMuted), s.FontSize(12), s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-					)).OnClick(func() { a.nav.Set(1) }).Children(func() {
+					)).OnClick(func() { a.nav.Set(1); a.syncPluginDockActivity() }).Children(func() {
 						ui.Icon(iconChevronLeft).Style(iconStyle(14))
 						ui.Text(uiT359).Style(s.FontSize(12))
 					})
@@ -3819,6 +3832,9 @@ func Run(factory DependencyFactory) error {
 			}
 		})
 		a.newSettingsWin = a.newNativeSettingsWindow
+		if a.plugins != nil {
+			a.plugins.newWin = a.newNativePluginCenterWindow
+		}
 		deps, err := factory()
 		if err != nil {
 			log.Printf("initialize dependencies: %v", err)
@@ -3860,6 +3876,10 @@ func Run(factory DependencyFactory) error {
 		win.OnClose(func(e *mygo.CloseEvent) {
 			a.handleMainWindowClose(e.PreventDefault, func() { win.Hide() })
 		})
+		win.OnHide(a.suspendPluginDocks)
+		win.OnMinimize(a.suspendPluginDocks)
+		win.OnShow(a.resumePluginDocks)
+		win.OnRestore(a.resumePluginDocks)
 		a.syncTrayForCloseBehavior(a.settings().CloseBehavior)
 		syncWidth := func() {
 			if w, h := win.ContentSize(); w > 0 && h > 0 {
@@ -3984,6 +4004,7 @@ func (a *app) applyDependencies(deps Dependencies) {
 		a.services.Connections.SetHooks(a.connectionHooks())
 	}
 	a.bindAIServices()
+	a.bindPluginServices()
 }
 
 // initState loads persisted view state after dependencies are attached.

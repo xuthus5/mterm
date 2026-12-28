@@ -3,3 +3,9 @@
 *.test
 *.out
 .DS_Store
+/resources/linux-amd64/
+/resources/linux-arm64/
+/resources/windows-amd64/
+/resources/windows-arm64/
+/resources/darwin-amd64/
+/resources/darwin-arm64/

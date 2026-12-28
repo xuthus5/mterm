@@ -9,7 +9,7 @@ mterm 是一个基于 [MyGo](https://github.com/egoist/mygo) 的原生跨平台 
 
 项目使用 Go 编写，界面由 MyGo 原生渲染，不依赖 WebView 或 Electron；所有桌面端构建均不依赖 cgo。
 
-> 当前版本为 `0.0.1`，仍在持续迭代。欢迎通过 [Issues](https://github.com/xuthus5/mterm/issues) 反馈问题和建议。
+> 当前版本为 `0.0.2`，仍在持续迭代。欢迎通过 [Issues](https://github.com/xuthus5/mterm/issues) 反馈问题和建议。
 
 ## 功能特性
 
@@ -24,6 +24,7 @@ mterm 是一个基于 [MyGo](https://github.com/egoist/mygo) 的原生跨平台 
 - **MCP Server**：内嵌 Streamable HTTP MCP 服务（默认仅回环地址），支持 Bearer/匿名认证、只读/审批/YOLO 策略、全局审批、硬安全边界和脱敏审计。
 - **stdio bridge**：`mterm-mcp` 通过受保护本地 IPC 连接运行中的 mterm，不直接访问数据库或 SSH。
 - **内置 AI 会话助手**：支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 四类协议，均支持流式与非流式响应；支持多提供商与工具调用。
+- **运行时插件系统**：顶部“插件中心”提供签名市场、离线安装、启停、权限确认、配置、日志、更新与回滚；插件以独立进程和版本化 JSON-RPC 运行，不链接主程序。官方 Kubernetes 只读运维与本机系统资源插件作为独立签名包随发行版提供，默认禁用。
 - **签名自动更新**：集成 MyGo updater 插件，默认每日后台检查稳定版本；安装包、更新清单和增量包均带 Ed25519 签名，并提供原生更新窗口与手动检查入口。
 - **本地优先存储**：唯一结构化存储为 bbolt 数据库 `mterm.db`，不读取或迁移旧 JSON 配置。
 
@@ -154,6 +155,11 @@ third_party/mygo/  MyGo 框架源码（仅通过 go.mod replace 引入）
 | 文档 | 说明 |
 |---|---|
 | [`docs/ai-mcp-design.md`](docs/ai-mcp-design.md) | MCP Server、安全策略、审批、审计与 AI 助手设计 |
+| [`docs/plugin-system-design.md`](docs/plugin-system-design.md) | 运行时插件、插件中心、会话入口、权限与更新系统设计 |
+| [`docs/ears-plugin-system.md`](docs/ears-plugin-system.md) | 插件系统 EARS 任务清单与阶段门禁 |
+| [`docs/plugin-official-k8s-design.md`](docs/plugin-official-k8s-design.md) | 官方 Kubernetes 只读运维插件设计 |
+| [`docs/plugin-official-system-monitor-design.md`](docs/plugin-official-system-monitor-design.md) | 官方本机系统资源查看插件设计 |
+| [`docs/plugin-development.md`](docs/plugin-development.md) | 运行时插件 Manifest、权限、RPC、UI、更新与签名开发指南 |
 | [`docs/auto-updates.md`](docs/auto-updates.md) | MyGo 签名自动更新、运行入口与发布流程 |
 | [`docs/ears-ai-mcp.md`](docs/ears-ai-mcp.md) | AI / MCP / 会话助手 EARS 任务清单与验证证据 |
 | [`docs/theme-system-design.md`](docs/theme-system-design.md) | 应用框架主题与终端主题系统设计方案 |

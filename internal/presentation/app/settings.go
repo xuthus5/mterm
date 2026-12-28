@@ -492,6 +492,7 @@ func (a *app) saveSettingsFormConfirmed(overrideAI *model.AISettings) {
 	a.filePanelW.Set(s.FilePanelWidth)
 	a.collapsed.Set(s.Collapsed)
 	a.nav.Set(s.Nav)
+	a.syncPluginDockActivity()
 	a.applyTheme()
 	// Terminal options such as font, cursor, padding and OSC 52 apply to
 	// new terminals; existing terminals receive the settings they expose.
@@ -1286,6 +1287,7 @@ func (a *app) resetSettings() {
 	a.filePanelW.Set(s.FilePanelWidth)
 	a.collapsed.Set(s.Collapsed)
 	a.nav.Set(s.Nav)
+	a.syncPluginDockActivity()
 	a.applyTheme()
 	a.syncTrayForCloseBehavior(s.CloseBehavior)
 	a.loadSettingsForm()

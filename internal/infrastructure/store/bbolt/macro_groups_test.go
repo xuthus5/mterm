@@ -70,8 +70,8 @@ func TestMacroGroupsMigrateLegacyMacrosToDefaultGroup(t *testing.T) {
 		}
 	}
 	if err := s.db.View(func(tx *bolt.Tx) error {
-		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "4" {
-			t.Fatalf("schema = %q, want 4", got)
+		if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "5" {
+			t.Fatalf("schema = %q, want 5", got)
 		}
 		if tx.Bucket([]byte(bucketMacroGroups)) == nil {
 			t.Fatal("macro_groups bucket was not created")

@@ -311,6 +311,7 @@ func (a *app) openSFTPForPane(key string) {
 }
 
 func (a *app) openFilesDock(key string) {
+	a.pluginPauseDock(key)
 	if a.services == nil || a.connections() == nil || !a.connections().HasTransport(key) {
 		ui.Current().Toast(uiT179)
 		return

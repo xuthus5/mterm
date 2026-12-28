@@ -141,6 +141,7 @@ func (a *app) showAIAssistantDock(key string) {
 	if !a.aiAssistantEnabled() {
 		return
 	}
+	a.pluginPauseDock(key)
 	if a.aiDockOpen[key] && a.sessionDockMode[key] == "ai" {
 		return
 	}

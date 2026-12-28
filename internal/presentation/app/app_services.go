@@ -29,6 +29,7 @@ func (a *app) configureServices(deps application.ServicesDeps) {
 	}
 	a.services = application.NewServices(deps)
 	a.bindAIServices()
+	a.bindPluginServices()
 }
 
 func (a *app) onMain(fn func()) {

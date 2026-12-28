@@ -178,8 +178,8 @@ func TestAISchemaMigrationV2ToV4(t *testing.T) {
 			t.Fatalf("round %d tunnels = %+v, %v", round, tunnels, err)
 		}
 		if err := s.db.View(func(tx *bolt.Tx) error {
-			if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "4" {
-				t.Fatalf("round %d schema = %q, want 4", round, got)
+			if got := string(tx.Bucket([]byte(bucketMeta)).Get([]byte(metaSchemaVersion))); got != "5" {
+				t.Fatalf("round %d schema = %q, want 5", round, got)
 			}
 			if tx.Bucket([]byte(bucketAudit)) == nil {
 				t.Fatalf("round %d audit bucket missing", round)

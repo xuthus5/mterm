@@ -6,6 +6,12 @@ on:
       - "**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_kind_smoke:
+        description: "Run the optional kind-based Kubernetes plugin smoke test"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,18 +39,102 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+          (cd plugins/system-monitor && go mod tidy && git diff --exit-code -- go.mod go.sum)
+          (cd plugins/k8s && go mod tidy && git diff --exit-code -- go.mod go.sum)
       - name: Format
         run: test -z "$(gofmt -l $(find . -path ./third_party -prune -o -name '*.go' -print))"
       - name: Architecture boundaries
-        run: sh scripts/check-architecture.sh
+        run: |
+          sh scripts/check-architecture.sh
+          sh scripts/check-plugin-boundaries.sh
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          (cd plugins/system-monitor && go vet ./...)
+          (cd plugins/k8s && go vet ./...)
       - name: Test
-        run: go test ./...
+        run: |
+          go test ./...
+          (cd plugins/system-monitor && go test ./...)
+          (cd plugins/k8s && go test ./...)
       - name: Race
-        run: go test -race ./...
+        run: |
+          go test -race ./...
+          (cd plugins/system-monitor && go test -race ./...)
+          (cd plugins/k8s && go test -race ./...)
       - name: Build
         run: go build ./...
+
+  plugins:
+    name: Official plugins (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            goos: linux
+            goarch: amd64
+          - target: linux-arm64
+            goos: linux
+            goarch: arm64
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
+          - target: windows-arm64
+            goos: windows
+            goarch: arm64
+          - target: darwin-amd64
+            goos: darwin
+            goarch: amd64
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check architecture and public SDK boundaries
+        run: |
+          sh scripts/check-architecture.sh
+          sh scripts/check-plugin-boundaries.sh
+      - name: Cross-build independent official plugins
+        env:
+          GOOS_TARGET: ${{ matrix.goos }}
+          GOARCH_TARGET: ${{ matrix.goarch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/plugin-build/${TARGET}"
+          (cd plugins/system-monitor && CGO_ENABLED=0 GOOS="${GOOS_TARGET}" GOARCH="${GOARCH_TARGET}" \
+            go build -trimpath -buildvcs=false -o "${RUNNER_TEMP}/plugin-build/${TARGET}/mterm-plugin-system-monitor" ./cmd/mterm-plugin-system-monitor)
+          (cd plugins/k8s && CGO_ENABLED=0 GOOS="${GOOS_TARGET}" GOARCH="${GOARCH_TARGET}" \
+            go build -trimpath -buildvcs=false -o "${RUNNER_TEMP}/plugin-build/${TARGET}/mterm-plugin-k8s" ./cmd/mterm-plugin-k8s)
+          find "${RUNNER_TEMP}/plugin-build/${TARGET}" -maxdepth 1 -type f -size +0c | sort
+
+  k8s-kind-smoke:
+    name: Optional K8s kind smoke
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_kind_smoke == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install kind and kubectl
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "${RUNNER_TEMP}/kind" https://kind.sigs.k8s.io/dl/v0.30.0/kind-linux-amd64
+          chmod +x "${RUNNER_TEMP}/kind"
+          sudo mv "${RUNNER_TEMP}/kind" /usr/local/bin/kind
+          curl -fsSL -o "${RUNNER_TEMP}/kubectl" "https://dl.k8s.io/release/v1.34.1/bin/linux/amd64/kubectl"
+          chmod +x "${RUNNER_TEMP}/kubectl"
+          sudo mv "${RUNNER_TEMP}/kubectl" /usr/local/bin/kubectl
+      - name: Run Kubernetes plugin against kind
+        run: sh scripts/plugin-k8s-kind-smoke.sh
 
   linux:
     name: Linux (${{ matrix.arch }})

@@ -74,4 +74,5 @@ func (a *app) selectTab(i int) {
 	if term := a.terminal(tabs[i].activePane()); term != nil {
 		term.Focus()
 	}
+	a.syncPluginDockActivity()
 }

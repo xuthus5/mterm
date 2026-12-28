@@ -67,9 +67,11 @@ func LocalPath(root, rel string) (string, error) {
 }
 
 var (
-	secretAssignment = regexp.MustCompile(`(?i)\b(password|passphrase|token|secret|api[_-]?key|private[_-]?key)\b(\s*[:=]\s*)([^\s,;]+)`)
-	quotedSecret     = regexp.MustCompile(`(?i)("(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key)"\s*:\s*)"[^"]*"`)
-	quotedSecretText = regexp.MustCompile(`(?i)('(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key)'\s*[:=]\s*)'[^']*'`)
+	secretKey        = `(?:password|passwd|passphrase|(?:access|refresh|id)[_-]?token|token|client[_-]?secret|secret|api[_-]?key|apikey|private[_-]?key|authorization|credentials?|cookie|session[_-]?id)`
+	secretAssignment = regexp.MustCompile(`(?i)\b(` + secretKey + `)\b(\s*[:=]\s*)([^\s,;]+)`)
+	quotedSecret     = regexp.MustCompile(`(?i)("` + secretKey + `"\s*:\s*)"[^"]*"`)
+	quotedSecretText = regexp.MustCompile(`(?i)('` + secretKey + `'\s*[:=]\s*)'[^']*'`)
+	authScheme       = regexp.MustCompile(`(?i)\b(authorization)\b(\s*[:=]\s*)(?:basic|bearer|digest|token)\s+[A-Za-z0-9._~+/=-]+`)
 	bearer           = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+`)
 	urlUserInfo      = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@`)
 	privateKeyBlock  = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
@@ -82,6 +84,7 @@ func Redact(s string) string {
 	s = privateKeyBlock.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
 	s = quotedSecret.ReplaceAllString(s, `$1"[REDACTED]"`)
 	s = quotedSecretText.ReplaceAllString(s, `$1'[REDACTED]'`)
+	s = authScheme.ReplaceAllString(s, "$1$2[REDACTED]")
 	s = secretAssignment.ReplaceAllString(s, "$1$2[REDACTED]")
 	s = bearer.ReplaceAllString(s, "$1 [REDACTED]")
 	s = urlUserInfo.ReplaceAllString(s, "${1}[REDACTED]@")

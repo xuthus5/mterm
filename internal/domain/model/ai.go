@@ -437,22 +437,29 @@ func AIEndpointURL(bindHost string, port int) string {
 // AIAuditRecord is the complete persisted audit row for one AI/MCP action or
 // rejected request. It never contains credentials, tokens or remote output.
 type AIAuditRecord struct {
-	ID                 string    `json:"id"`
-	At                 time.Time `json:"at"`
-	Client             string    `json:"client"`
-	AuthMode           string    `json:"authMode"`
-	Tool               string    `json:"tool"`
-	Risk               string    `json:"risk"`
-	TargetType         string    `json:"targetType,omitempty"`
-	TargetID           string    `json:"targetId,omitempty"`
-	ArgumentsSummary   string    `json:"argumentsSummary,omitempty"`
-	ArgumentsTruncated bool      `json:"argumentsTruncated,omitempty"`
-	Decision           string    `json:"decision,omitempty"`
-	ApprovalMode       string    `json:"approvalMode,omitempty"`
-	Status             string    `json:"status,omitempty"`
-	ErrorCode          string    `json:"errorCode,omitempty"`
-	ExitCode           int       `json:"exitCode,omitempty"`
-	DurationMS         int64     `json:"durationMs,omitempty"`
-	OutputBytes        int64     `json:"outputBytes,omitempty"`
-	Truncated          bool      `json:"truncated,omitempty"`
+	ID                         string    `json:"id"`
+	At                         time.Time `json:"at"`
+	Client                     string    `json:"client"`
+	AuthMode                   string    `json:"authMode"`
+	Tool                       string    `json:"tool"`
+	Risk                       string    `json:"risk"`
+	TargetType                 string    `json:"targetType,omitempty"`
+	TargetID                   string    `json:"targetId,omitempty"`
+	ArgumentsSummary           string    `json:"argumentsSummary,omitempty"`
+	ArgumentsTruncated         bool      `json:"argumentsTruncated,omitempty"`
+	Decision                   string    `json:"decision,omitempty"`
+	ApprovalMode               string    `json:"approvalMode,omitempty"`
+	Status                     string    `json:"status,omitempty"`
+	ErrorCode                  string    `json:"errorCode,omitempty"`
+	ExitCode                   int       `json:"exitCode,omitempty"`
+	DurationMS                 int64     `json:"durationMs,omitempty"`
+	OutputBytes                int64     `json:"outputBytes,omitempty"`
+	Truncated                  bool      `json:"truncated,omitempty"`
+	PluginID                   string    `json:"pluginId,omitempty"`
+	PluginVersion              string    `json:"pluginVersion,omitempty"`
+	PackageDigest              string    `json:"packageDigest,omitempty"`
+	PluginPublisherFingerprint string    `json:"pluginPublisherFingerprint,omitempty"`
+	PluginSource               string    `json:"pluginSource,omitempty"`
+	GrantedPermissions         []string  `json:"grantedPermissions,omitempty"`
+	PolicyResult               string    `json:"policyResult,omitempty"`
 }

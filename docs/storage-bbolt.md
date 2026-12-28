@@ -1,6 +1,6 @@
 # mterm bbolt 存储设计
 
-状态：已落地（schema version 4）
+状态：已落地（schema version 5）
 
 适配器：`internal/infrastructure/store/bbolt`  
 唯一结构化数据文件：`<UserData>/mterm.db`
@@ -25,10 +25,10 @@
 
 ## 2. Schema 与迁移
 
-- 当前 `SchemaVersion = 4`，记录在 `meta/schema_version`。
+- 当前 `SchemaVersion = 5`，记录在 `meta/schema_version`。
 - 打开时先检查版本再创建 bucket：高于当前版本返回 `ErrFutureSchema`，且不修改文件。
 - 非法版本值（非整数、负数或空值）返回 `ErrCorrupt`。
-- 较旧版本通过 `migrateTx` 按升序执行 Go 迁移函数：`0 -> 1` 补齐初始化 bucket，`1 -> 2` 新增 `tunnels` bucket，`2 -> 3` 新增 `audit` bucket，`3 -> 4` 新增 `macro_groups` bucket 并把未分组宏迁移到默认宏分组。
+- 较旧版本通过 `migrateTx` 按升序执行 Go 迁移函数：`0 -> 1` 补齐初始化 bucket，`1 -> 2` 新增 `tunnels` bucket，`2 -> 3` 新增 `audit` bucket，`3 -> 4` 新增 `macro_groups` bucket 并把未分组宏迁移到默认宏分组，`4 -> 5` 新增运行时插件的 `plugins` 与 `plugin_state` bucket，不修改既有主机、凭据、设置、历史或审计数据。
 - bbolt 迁移与旧 JSON 无关；旧 JSON 数据不导入。
 - 缺失 bucket、损坏数据库文件或无法解码的 JSON 值返回 `ErrCorrupt`，不静默重置。
 
@@ -49,11 +49,13 @@
 | `macros` | 8 字节大端位置 | `model.Macro` JSON（`groupId` 指向 `macro_groups`） |
 | `macro_groups` | `groupID` | 宏分组 `model.Group` JSON |
 | `history` | 8 字节 UnixMilli + 8 字节序号，大端 | `model.HistoryEntry` JSON |
-| `credentials` | `hostID#password` / `hostID#passphrase`、`mcp#server_token`、`assistant#provider#<id>#api_key` | 原始凭据字节（当前明文） |
+| `credentials` | `hostID#password` / `hostID#passphrase`、`mcp#server_token`、`assistant#provider#<id>#api_key`、`plugin#<id>#<key>` | 原始凭据字节（当前明文） |
 | `settings` | `ui` / `terminal` / `connection` / `security` / `transfer` / `shortcuts` / `mcp` / `ai-assistant` | 对应设置分组 JSON |
 | `audit` | 8 字节大端位置 | `model.AIAuditRecord` JSON（脱敏，保留策略在写入时裁剪） |
 | `window_state` | 窗口 `StateKey` | `mygo.WindowState` JSON（保留 Windows 像素字段） |
 | `tunnels` | `tunnelID` | `model.TunnelProfile` JSON（不含运行态监听与快照） |
+| `plugins` | `pluginID` | 插件安装记录 `plugin.Installation` JSON（版本、固定发布者公钥、权限、启用状态、更新与回滚元数据） |
+| `plugin_state` | `<pluginID>#data/<namespace>/<key>`、`_host#plugin-config:<id>`、`_host#plugin-sources`、`_host#plugin-global-update` | 插件私有状态/配置与宿主插件设置 JSON；单值有大小上限 |
 
 ### 3.1 设置分组
 
@@ -88,8 +90,8 @@
 - 读：内存 → `credentials` → 系统钥匙串；钥匙串命中时回填 bbolt。
 - 写/删：主机表单、交互式密码提示、CSV 导入和 SFTP 独立连接统一走
   `CredentialService`。
-- MCP Token（`mcp#server_token`）与模型提供商 API Key（`assistant#provider#<id>#api_key`）直接写入 `credentials` bucket，不使用系统钥匙串，也不回退。
-- 删除主机：在同一 bbolt 事务中删除该主机所有 `hostID#` 凭据，但跳过上述应用级密钥，避免主机 ID 恰好为 `mcp` 或 `assistant` 时误删。
+- MCP Token（`mcp#server_token`）、模型提供商 API Key（`assistant#provider#<id>#api_key`）与插件私有密钥（`plugin#<id>#<key>`）直接写入 `credentials` bucket，不使用系统钥匙串，也不回退；插件只能通过 `host.secrets.*` 访问固定 `plugin#<自身ID>#` 前缀。
+- 删除主机：在同一 bbolt 事务中删除该主机所有 `hostID#` 凭据，但跳过上述应用级密钥和全部 `plugin#` 凭据，避免主机 ID 恰好为 `mcp`、`assistant` 或与插件 ID 冲突时误删。
 - 认证失败：清理错误凭据和会话内存缓存。
 
 后续安全阶段计划在 `CredentialRepository` 端口后替换为加密 codec 或系统钥匙串，
@@ -132,6 +134,23 @@ composition root 再关闭 bbolt。`window_state` 不产生 `window-state.json`�
 - 显式级联模式在单事务内删除该分组下的全部宏，再删除分组。
 
 宏分组重命名、默认切换、迁移和级联删除均不改变未涉及分组的宏顺序或快捷键配置。
+
+### 3.7 运行时插件
+
+`plugins` bucket 保存安装记录；活动版本目录位于 `<UserData>/plugins/<id>/<version>/`，
+插件进程无权直接读取 bbolt。安装记录中的 `pinnedPublisherKey` 是更新信任根，
+`activeVersion` 解析实际版本目录；启用状态、已授予权限、自动检查/安装偏好、
+最后检查时间与回滚版本均随记录持久化。
+
+`plugin_state` bucket 通过 `<pluginID>#` 前缀隔离插件数据。插件经宿主 API 只能访问
+`data/<namespace>/<key>`；宿主自身的配置（`_host#plugin-config:<id>`）、市场源、
+全局更新偏好与 HTTP 缓存也存放在同一 bucket 的独立 `_host#` namespace，插件无法读写。
+单值上限 64 KiB，namespace/key 均有界并拒绝 `#`、控制字符和越界路径。
+
+卸载插件在同一生命周期操作中停止进程、删除版本目录与安装记录；用户可选同时删除
+插件 `plugin_state`、宿主保存的插件配置和 `plugin#<id>#` 凭据。取消删除时保留状态与
+凭据，但保留的安装记录已移除，重新安装不会自动启用。删除主机不会清理插件凭据；
+删除插件也不会清理主机、MCP 或模型提供商凭据。
 
 ## 4. 事务与并发纪律
 

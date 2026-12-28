@@ -22,7 +22,7 @@ import (
 )
 
 // SchemaVersion is the on-disk bbolt schema version.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // MaxHistoryEntries is the hard upper bound for persisted command history.
 const MaxHistoryEntries = 10000
@@ -57,6 +57,8 @@ const (
 	bucketWindowState   = "window_state"
 	bucketTunnels       = "tunnels"
 	bucketAudit         = "audit"
+	bucketPlugins       = "plugins"
+	bucketPluginState   = "plugin_state"
 )
 
 var buckets = []string{
@@ -74,6 +76,8 @@ var buckets = []string{
 	bucketWindowState,
 	bucketTunnels,
 	bucketAudit,
+	bucketPlugins,
+	bucketPluginState,
 }
 
 const (
@@ -217,6 +221,9 @@ func migrateTx(tx *bolt.Tx, from int) error {
 			// Version 3 had no macro group bucket; bucket creation above
 			// creates it, and ensureDefaultMacroGroupTx assigns legacy macros
 			// without a group to the default macro group.
+		case 4:
+			// Version 4 had no runtime plugin records or private state;
+			// bucket creation above creates both without touching existing data.
 		default:
 			return fmt.Errorf("%w: 缺少迁移路径 %d -> %d", ErrCorrupt, version, SchemaVersion)
 		}

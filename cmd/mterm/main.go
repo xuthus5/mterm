@@ -2,12 +2,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -16,6 +18,7 @@ import (
 	"mterm/internal/application"
 	"mterm/internal/buildinfo"
 	"mterm/internal/domain/model"
+	domainplugin "mterm/internal/domain/plugin"
 	"mterm/internal/infrastructure/configimport"
 	"mterm/internal/infrastructure/credential"
 	"mterm/internal/infrastructure/fileperm"
@@ -24,6 +27,7 @@ import (
 	"mterm/internal/infrastructure/localshell"
 	"mterm/internal/infrastructure/logx"
 	"mterm/internal/infrastructure/modelapi"
+	pluginmanager "mterm/internal/infrastructure/plugins"
 	"mterm/internal/infrastructure/sessionimport"
 	"mterm/internal/infrastructure/sessionmarker"
 	sftpx "mterm/internal/infrastructure/sftp"
@@ -96,6 +100,9 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 	var services *application.Services
 	cleanup := func() error {
 		var closeErr error
+		if services != nil && services.Plugins != nil {
+			closeErr = errors.Join(closeErr, services.Plugins.Close())
+		}
 		if services != nil && services.Assistant != nil {
 			services.Assistant.Close()
 		}
@@ -154,6 +161,32 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 		mcppresentation.WithIPCConfigPath(ipcConfigPath),
 	)
 	services.AI.SetMCPServerRuntime(mcpRuntime)
+	hostVersion := build.Version
+	if _, parseErr := domainplugin.ParseVersion(hostVersion); parseErr != nil {
+		hostVersion = "0.0.0"
+	}
+	bundledDir := strings.TrimSpace(os.Getenv("MTERM_PLUGIN_BUNDLED_DIR"))
+	if bundledDir == "" {
+		if resources, resErr := mygo.App.Path(mygo.PathResources); resErr == nil {
+			bundledDir = filepath.Join(resources, "plugins", "official", runtime.GOOS+"-"+runtime.GOARCH)
+		}
+	}
+	hostBridge := pluginmanager.NewHostBridge(services.AI)
+	marketURL := strings.TrimSpace(os.Getenv("MTERM_PLUGIN_MARKET_URL"))
+	if marketURL == "" {
+		marketURL = pluginmanager.DefaultOfficialMarketURL
+	}
+	pluginManager, err := pluginmanager.NewManager(pluginmanager.Config{
+		Root: dir, BundledDir: bundledDir, Target: runtime.GOOS + "-" + runtime.GOARCH,
+		HostVersion: hostVersion, Locale: "zh-Hans", Repository: st, HostPort: hostBridge,
+		Audit:             func(event application.PluginAuditEvent) { hostBridge.Audit(context.Background(), event) },
+		OfficialMarketURL: marketURL,
+	})
+	if err != nil {
+		_ = cleanup()
+		return presentation.Dependencies{}, nil, err
+	}
+	services.Plugins = application.NewPluginService(pluginManager)
 
 	deps := presentation.Dependencies{
 		Services: services,
