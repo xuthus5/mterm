@@ -8,10 +8,17 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	pluginapi "mterm/pkg/pluginapi/v1"
+
+	"mterm/plugins/k8s/internal/cluster"
+	pluginimpl "mterm/plugins/k8s/internal/plugin"
 )
 
 type blockingK8sService struct {
@@ -37,7 +44,7 @@ func (s *blockingK8sService) HandleUI(ctx context.Context, _ pluginapi.UIRequest
 func TestK8sRPCConcurrencyLimit(t *testing.T) {
 	var buffer bytes.Buffer
 	service := &blockingK8sService{release: make(chan struct{})}
-	server := &rpcServer{writer: bufio.NewWriter(&buffer), inflight: map[string]context.CancelFunc{}, service: service}
+	server := &rpcServer{host: pluginapi.NewHostClient(&buffer), inflight: map[string]context.CancelFunc{}, service: service}
 	for i := 0; i < maxK8sInflight+1; i++ {
 		server.startUIRequest(json.RawMessage(fmt.Sprintf(`%d`, i+1)), pluginapi.UIRequest{Action: "open"})
 	}
@@ -93,4 +100,120 @@ func TestK8sRPCCancelAndShutdown(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("serveRPC did not exit")
 	}
+}
+
+func writeK8sRPCFrame(t *testing.T, w io.Writer, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(append(raw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestK8sDuplexHostRemoteSession(t *testing.T) {
+	var localCreated atomic.Int64
+	local := cluster.NewManager(func(context.Context, cluster.Config) (*cluster.Cluster, error) {
+		localCreated.Add(1)
+		return nil, fmt.Errorf("local kubeconfig must not be loaded")
+	})
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer inW.Close()
+	defer outR.Close()
+	host := pluginapi.NewHostClient(outW)
+	service := pluginimpl.NewServiceWithRemote(local, func(sessionKey string) cluster.RemoteSource {
+		return cluster.NewHostRemoteSource(host, sessionKey)
+	})
+	done := make(chan int, 1)
+	go func() { done <- serveRPCWithHost(service, inR, host) }()
+	responses := bufio.NewReader(outR)
+
+	writeK8sRPCFrame(t, inW, pluginapi.RPCRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: pluginapi.MethodInitialize, Params: json.RawMessage(`{"pluginId":"com.example.k8s","pluginVersion":"0.2.0","declaredEntries":[]}`)})
+	line, err := responses.ReadBytes('\n')
+	if err != nil || !strings.Contains(string(line), `"id":1`) {
+		t.Fatalf("initialize response = %q, %v", line, err)
+	}
+	writeK8sRPCFrame(t, inW, pluginapi.RPCRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: pluginapi.MethodUICall, Params: json.RawMessage(`{"action":"open","session":{"key":"pane-1","paneKey":"pane-1","hostId":"h1","hostName":"web-1","connected":true,"remote":true}}`)})
+
+	namespaces, _ := json.Marshal(corev1.NamespaceList{Items: []corev1.Namespace{{ObjectMeta: metav1.ObjectMeta{Name: "default"}}}})
+	pods, _ := json.Marshal(corev1.PodList{Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "remote-web", Namespace: "default"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}}})
+	hostCalls := 0
+	for {
+		line, err := responses.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read plugin frame: %v", err)
+		}
+		var envelope struct {
+			ID     json.RawMessage     `json:"id"`
+			Method string              `json:"method"`
+			Params json.RawMessage     `json:"params"`
+			Result json.RawMessage     `json:"result"`
+			Error  *pluginapi.RPCError `json:"error"`
+		}
+		if err := json.Unmarshal(line, &envelope); err != nil {
+			t.Fatalf("decode plugin frame %q: %v", line, err)
+		}
+		if envelope.Method != "" {
+			if envelope.Method != pluginapi.HostMethodSessionKubectl {
+				t.Fatalf("unexpected plugin host method = %q", envelope.Method)
+			}
+			var req pluginapi.SessionKubectlRequest
+			if err := json.Unmarshal(envelope.Params, &req); err != nil || req.SessionKey != "pane-1" {
+				t.Fatalf("host kubectl params = %s, %v", envelope.Params, err)
+			}
+			hostCalls++
+			result := pluginapi.SessionKubectlResult{Object: json.RawMessage(`{"items":[]}`)}
+			switch {
+			case req.Operation == pluginapi.KubectlOperationContexts:
+				result = pluginapi.SessionKubectlResult{Contexts: []string{"prod"}, CurrentContext: "prod"}
+			case req.Operation == pluginapi.KubectlOperationList && req.Resource == "namespaces":
+				result = pluginapi.SessionKubectlResult{Object: namespaces}
+			case req.Operation == pluginapi.KubectlOperationList && req.Resource == "pods":
+				result = pluginapi.SessionKubectlResult{Object: pods}
+			}
+			rawResult, _ := json.Marshal(result)
+			writeK8sRPCFrame(t, inW, pluginapi.RPCResponse{JSONRPC: "2.0", ID: envelope.ID, Result: rawResult})
+			continue
+		}
+		if string(envelope.ID) != "2" {
+			t.Fatalf("unexpected plugin response = %s", line)
+		}
+		if envelope.Error != nil {
+			t.Fatalf("UI request failed: %+v", envelope.Error)
+		}
+		var ui pluginapi.UIResponse
+		if err := json.Unmarshal(envelope.Result, &ui); err != nil {
+			t.Fatal(err)
+		}
+		rawView, _ := json.Marshal(ui.View)
+		for _, want := range []string{"Remote SSH · web-1", "1 running / 1 total", "prod", "default"} {
+			if !strings.Contains(string(rawView), want) {
+				t.Fatalf("duplex K8s view missing %q: %s", want, rawView)
+			}
+		}
+		if strings.Contains(string(rawView), "Kubeconfig required") {
+			t.Fatalf("duplex K8s remote view exposed local setup: %s", rawView)
+		}
+		break
+	}
+	if hostCalls == 0 || localCreated.Load() != 0 {
+		t.Fatalf("duplex K8s hostCalls=%d localCreated=%d", hostCalls, localCreated.Load())
+	}
+	writeK8sRPCFrame(t, inW, pluginapi.RPCRequest{JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: pluginapi.MethodShutdown, Params: json.RawMessage(`{}`)})
+	line, err = responses.ReadBytes('\n')
+	if err != nil || !strings.Contains(string(line), `"id":3`) {
+		t.Fatalf("shutdown response = %q, %v", line, err)
+	}
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("serveRPCWithHost exit code = %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveRPCWithHost did not exit")
+	}
+	service.Close()
 }

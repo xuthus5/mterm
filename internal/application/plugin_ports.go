@@ -100,6 +100,13 @@ type PluginUpdateSettings struct {
 	AutomaticInstall bool `json:"automaticInstall"`
 }
 
+// PluginCenterSettings holds host-wide preferences for the plugin center.
+// ProxyURL is an optional outbound HTTP(S)/SOCKS proxy; empty preserves the
+// default system-proxy-environment behavior.
+type PluginCenterSettings struct {
+	ProxyURL string `json:"proxyUrl,omitempty"`
+}
+
 // PluginUpdateConsentRequired means a verified update package is ready in
 // staging but the user must explicitly approve newly requested capabilities.
 type PluginUpdateConsentRequired struct {
@@ -127,6 +134,7 @@ type PluginSession struct {
 	HostID    string `json:"hostId,omitempty"`
 	HostName  string `json:"hostName,omitempty"`
 	Connected bool   `json:"connected,omitempty"`
+	Remote    bool   `json:"remote,omitempty"`
 }
 
 // PluginHostCaller identifies the installed plugin instance on whose behalf a
@@ -217,6 +225,8 @@ type PluginManagerPort interface {
 	SkipUpdate(ctx context.Context, id, version string) error
 	GlobalUpdateSettings() PluginUpdateSettings
 	SetGlobalUpdateSettings(ctx context.Context, settings PluginUpdateSettings) error
+	PluginCenterSettings() PluginCenterSettings
+	SetPluginCenterSettings(ctx context.Context, settings PluginCenterSettings) error
 	SubscribeChanges(fn func()) func()
 	Restore(ctx context.Context) error
 	Close() error

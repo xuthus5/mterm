@@ -4,8 +4,8 @@
 
 | 插件 | 模块 | 运行形态 | 权限 |
 |---|---|---|---|
-| Kubernetes | [`k8s/`](k8s/) | 独立进程、声明式会话 dock、只读 P0 | `files:selected-read`、`network` |
-| System Monitor | [`system-monitor/`](system-monitor/) | 独立进程、声明式会话 dock、本机只读采集 | `system:read` |
+| Kubernetes | [`k8s/`](k8s/) | 独立进程、声明式会话 dock、当前 SSH 会话经远端 `kubectl` 只读查询；本地 Shell 使用显式 kubeconfig | `files:selected-read`、`network`、`session:context`、`session:k8s-read` |
+| System Monitor | [`system-monitor/`](system-monitor/) | 独立进程、声明式会话 dock、当前 SSH 会话经宿主固定只读探针采集；本地 Shell 使用本机采集器 | `session:context`、`session:system-read`、`system:read` |
 
 ## 构建与测试
 

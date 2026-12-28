@@ -26,6 +26,8 @@ import (
 const (
 	hostMethodHostsList      = "host.hosts.list"
 	hostMethodSessionGet     = "host.session.get"
+	hostMethodSessionSystem  = "host.session.system.snapshot"
+	hostMethodSessionKubectl = "host.session.kubectl"
 	hostMethodStorageGet     = "host.storage.get"
 	hostMethodStorageSet     = "host.storage.set"
 	hostMethodStorageDelete  = "host.storage.delete"
@@ -52,7 +54,7 @@ const (
 	hostErrMethodNotFound = -32601
 	hostErrInvalidParams  = -32602
 	hostErrInternal       = -32000
-	hostErrPermission     = -32003
+	hostErrPermission     = pluginapi.HostErrorCodePermissionDenied
 	hostErrNotFound       = -32004
 	hostErrInvalid        = -32005
 	hostErrRateLimited    = -32006
@@ -75,7 +77,7 @@ var (
 
 func hostMethodCatalog() []string {
 	return []string{
-		hostMethodHostsList, hostMethodSessionGet,
+		hostMethodHostsList, hostMethodSessionGet, hostMethodSessionSystem, hostMethodSessionKubectl,
 		hostMethodStorageGet, hostMethodStorageSet, hostMethodStorageDelete, hostMethodStorageList,
 		hostMethodSecretsGet, hostMethodSecretsSet, hostMethodSecretsDelete,
 		hostMethodNotify, hostMethodClipboardWrite, hostMethodLinksOpen,
@@ -89,8 +91,12 @@ func hostFailure(code int, message string) error {
 	return &HostError{Code: code, Message: message}
 }
 
+func hostFailureReason(code int, reason, message string) error {
+	return &HostError{Code: code, Reason: reason, Message: message}
+}
+
 func permissionDenied(permission string) error {
-	return hostFailure(hostErrPermission, "permission_denied: 缺少权限 "+permission)
+	return hostFailureReason(hostErrPermission, pluginapi.HostErrorReasonPermissionDenied, "permission_denied: 缺少权限 "+permission)
 }
 
 func (m *Manager) handleHostCall(ctx context.Context, item plugin.Installation, method string, params json.RawMessage) (any, error) {
@@ -110,12 +116,13 @@ func (m *Manager) handleHostCall(ctx context.Context, item plugin.Installation, 
 		return nil, hostFailure(hostErrInvalidParams, "宿主请求参数不是合法 JSON")
 	}
 	if hardDeniedHostMethod(method) {
-		return nil, hostFailure(hostErrPermission, "permission_denied: 该宿主能力被核心永久禁止")
+		return nil, hostFailureReason(hostErrPermission, pluginapi.HostErrorReasonPermissionDenied, "permission_denied: 该宿主能力被核心永久禁止")
 	}
 	var (
-		result any
-		err    error
-		risk   = "low"
+		result      any
+		err         error
+		risk        = "low"
+		auditTarget = ""
 	)
 	switch method {
 	case hostMethodHostsList:
@@ -125,6 +132,20 @@ func (m *Manager) handleHostCall(ctx context.Context, item plugin.Installation, 
 	case hostMethodSessionGet:
 		if err = require(plugin.PermissionSessionContext); err == nil {
 			result, err = m.hostSession(item.ID, params)
+		}
+	case hostMethodSessionSystem:
+		risk = "elevated"
+		if err = require(plugin.PermissionSessionContext); err == nil {
+			if err = require(plugin.PermissionSessionSystemRead); err == nil {
+				result, auditTarget, err = m.hostSessionSystem(ctx, item, params)
+			}
+		}
+	case hostMethodSessionKubectl:
+		risk = "elevated"
+		if err = require(plugin.PermissionSessionContext); err == nil {
+			if err = require(plugin.PermissionSessionK8sRead); err == nil {
+				result, auditTarget, err = m.hostSessionKubectl(ctx, item, params)
+			}
 		}
 	case hostMethodStorageGet:
 		if err = require(plugin.PermissionStorageSelf); err == nil {
@@ -205,7 +226,7 @@ func (m *Manager) handleHostCall(ctx context.Context, item plugin.Installation, 
 	if err != nil {
 		status = hostAuditStatus(err)
 	}
-	m.recordHostAudit(ctx, item, method, escalationForMethod(method, risk), status, params, err, start)
+	m.recordHostAudit(ctx, item, method, escalationForMethod(method, risk), status, params, auditTarget, err, start)
 	return result, err
 }
 
@@ -227,7 +248,7 @@ func escalationForMethod(method, declared string) string {
 	switch method {
 	case hostMethodSSHExecute, hostMethodSFTPWrite, hostMethodTunnelsStart, hostMethodTunnelsStop, hostMethodActionRequest, hostMethodActionComplete:
 		return "high"
-	case hostMethodSFTPRead, hostMethodClipboardWrite, hostMethodLinksOpen:
+	case hostMethodSFTPRead, hostMethodClipboardWrite, hostMethodLinksOpen, hostMethodSessionSystem, hostMethodSessionKubectl:
 		return "elevated"
 	default:
 		return declared
@@ -300,12 +321,96 @@ func (m *Manager) hostSession(pluginID string, params json.RawMessage) (any, err
 	return m.sanitizedSession(pluginID, req.Key), nil
 }
 
+func decodeStrictHostParams(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "" {
+		raw = json.RawMessage(`{}`)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("多余参数")
+	}
+	return nil
+}
+
+func (m *Manager) remoteSessionForHost(pluginID, sessionKey string) (pluginapi.SessionInfo, error) {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" || len(sessionKey) > 256 || strings.ContainsFunc(sessionKey, unicode.IsControl) {
+		return pluginapi.SessionInfo{}, hostFailure(hostErrInvalidParams, "会话键无效")
+	}
+	info := m.sanitizedSession(pluginID, sessionKey)
+	if info.Key == "" {
+		return pluginapi.SessionInfo{}, hostFailure(hostErrNotFound, "当前插件未绑定该会话或会话已失效")
+	}
+	if strings.TrimSpace(info.HostID) == "" {
+		return pluginapi.SessionInfo{}, hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable, "当前会话不是远程 SSH 会话")
+	}
+	if !info.Connected {
+		return pluginapi.SessionInfo{}, hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionDisconnected, "当前 SSH 会话未连接或已断开")
+	}
+	return info, nil
+}
+
+func sessionPaneKey(info pluginapi.SessionInfo) string {
+	for _, key := range []string{info.PaneKey, info.Key, info.TabKey} {
+		if strings.TrimSpace(key) != "" {
+			return strings.TrimSpace(key)
+		}
+	}
+	return ""
+}
+
+func (m *Manager) hostSessionSystem(ctx context.Context, item plugin.Installation, raw json.RawMessage) (any, string, error) {
+	var req pluginapi.SessionSystemSnapshotRequest
+	if err := decodeStrictHostParams(raw, &req); err != nil {
+		return nil, "", hostFailure(hostErrInvalidParams, "系统指标请求参数无效")
+	}
+	info, err := m.remoteSessionForHost(item.ID, req.SessionKey)
+	if err != nil {
+		return nil, "", err
+	}
+	paneKey := sessionPaneKey(info)
+	if paneKey == "" {
+		return nil, "", hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable, "当前会话缺少有效的终端窗格")
+	}
+	internal, _ := json.Marshal(hostSessionReadTarget{HostID: info.HostID, PaneKey: paneKey})
+	result, err := m.hostInvoke(ctx, item, "session.system.snapshot", internal)
+	return result, info.HostID, err
+}
+
+func (m *Manager) hostSessionKubectl(ctx context.Context, item plugin.Installation, raw json.RawMessage) (any, string, error) {
+	var req pluginapi.SessionKubectlRequest
+	if err := decodeStrictHostParams(raw, &req); err != nil {
+		return nil, "", hostFailure(hostErrInvalidParams, "Kubernetes 查询参数无效")
+	}
+	info, err := m.remoteSessionForHost(item.ID, req.SessionKey)
+	if err != nil {
+		return nil, "", err
+	}
+	paneKey := sessionPaneKey(info)
+	if paneKey == "" {
+		return nil, "", hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable, "当前会话缺少有效的终端窗格")
+	}
+	internal, _ := json.Marshal(hostSessionKubectlParams{
+		HostID: info.HostID, PaneKey: paneKey,
+		Operation: req.Operation, Resource: req.Resource, Namespace: req.Namespace,
+		Name: req.Name, Context: req.Context, Container: req.Container,
+		RelatedObjectKind: req.RelatedObjectKind, RelatedObjectName: req.RelatedObjectName,
+	})
+	result, err := m.hostInvoke(ctx, item, "session.kubectl", internal)
+	return result, info.HostID, err
+}
+
 func (m *Manager) rememberSession(pluginID string, session application.PluginSession) {
 	info := pluginapi.SessionInfo{
 		Key: cleanBounded(session.Key, 256), TabKey: cleanBounded(session.TabKey, 256),
 		PaneKey: cleanBounded(session.PaneKey, 256), Title: cleanBounded(session.Title, 128),
 		HostID: cleanBounded(session.HostID, 128), HostName: cleanBounded(session.HostName, 128),
-		Connected: session.Connected,
+		Connected: session.Connected, Remote: session.Remote || strings.TrimSpace(session.HostID) != "",
 	}
 	keys := []string{info.Key, info.TabKey, info.PaneKey}
 	m.mu.Lock()
@@ -731,14 +836,22 @@ func (m *Manager) deletePluginLeasesLocked(pluginID string) {
 	}
 }
 
-func (m *Manager) recordHostAudit(ctx context.Context, item plugin.Installation, method, risk, status string, params json.RawMessage, err error, start time.Time) {
+func (m *Manager) recordHostAudit(ctx context.Context, item plugin.Installation, method, risk, status string, params json.RawMessage, targetHost string, err error, start time.Time) {
+	if targetHost == "" {
+		targetHost = auditTargetHost(params)
+	}
+	if (method == hostMethodSessionSystem || method == hostMethodSessionKubectl) && status != "denied" {
+		if !m.allowRemoteReadAudit(item.ID, method, targetHost, status) {
+			return
+		}
+	}
 	event := application.PluginAuditEvent{
 		PluginID: item.ID, PluginVersion: item.ActiveVersion, PackageDigest: item.InstalledDigest,
 		PublisherFingerprint: item.PublisherFingerprint, Source: item.Source,
 		Operation: "host_api", Action: method, GrantedPermissions: append([]string(nil), item.ActivePermissions()...),
 		Risk: risk, PolicyResult: "host_permission", ApprovalResult: "not_required", Status: status,
 		ArgumentsSummary: auditHostArguments(params),
-		TargetHost:       auditTargetHost(params),
+		TargetHost:       targetHost,
 		DurationMS:       time.Since(start).Milliseconds(),
 	}
 	if status == "success" {
@@ -763,6 +876,25 @@ func (m *Manager) recordHostAudit(ctx context.Context, item plugin.Installation,
 	} else if m.config.HostPort != nil {
 		m.config.HostPort.Audit(m.rootCtx, event)
 	}
+}
+
+func (m *Manager) allowRemoteReadAudit(pluginID, method, targetHost, status string) bool {
+	key := pluginID + "\x00" + method + "\x00" + targetHost + "\x00" + status
+	now := time.Now()
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	if last, ok := m.auditRecent[key]; ok && now.Sub(last) < time.Minute {
+		return false
+	}
+	if len(m.auditRecent) > 256 {
+		for itemKey, at := range m.auditRecent {
+			if now.Sub(at) > 10*time.Minute {
+				delete(m.auditRecent, itemKey)
+			}
+		}
+	}
+	m.auditRecent[key] = now
+	return true
 }
 
 func auditHostArguments(params json.RawMessage) string {

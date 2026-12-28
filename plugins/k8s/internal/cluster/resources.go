@@ -1044,7 +1044,11 @@ func (c *Cluster) eventsForObject(ctx context.Context, kind, namespace, name str
 	return items, truncated
 }
 
-func nodeDetail(ctx context.Context, c *Cluster, obj *corev1.Node) (ResourceDetail, error) {
+type eventSource interface {
+	eventsForObject(ctx context.Context, kind, namespace, name string) ([]ResourceItem, bool)
+}
+
+func nodeDetail(ctx context.Context, c eventSource, obj *corev1.Node) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	conditions, t3 := nodeConditionFields(obj.Status.Conditions, time.Now())
@@ -1063,7 +1067,7 @@ func nodeDetail(ctx context.Context, c *Cluster, obj *corev1.Node) (ResourceDeta
 	}, nil
 }
 
-func deploymentDetail(ctx context.Context, c *Cluster, obj *appsv1.Deployment) (ResourceDetail, error) {
+func deploymentDetail(ctx context.Context, c eventSource, obj *appsv1.Deployment) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	conditions, t3 := conditionRows(deploymentConditions(obj.Status.Conditions))
@@ -1080,7 +1084,7 @@ func deploymentDetail(ctx context.Context, c *Cluster, obj *appsv1.Deployment) (
 		Truncated: t1 || t2 || t3 || t4 || t5 || t6}, nil
 }
 
-func statefulSetDetail(ctx context.Context, c *Cluster, obj *appsv1.StatefulSet) (ResourceDetail, error) {
+func statefulSetDetail(ctx context.Context, c eventSource, obj *appsv1.StatefulSet) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	conditions, t3 := conditionRows(statefulSetConditions(obj.Status.Conditions))
@@ -1093,7 +1097,7 @@ func statefulSetDetail(ctx context.Context, c *Cluster, obj *appsv1.StatefulSet)
 		Truncated: t1 || t2 || t3 || t4 || t5 || t6}, nil
 }
 
-func daemonSetDetail(ctx context.Context, c *Cluster, obj *appsv1.DaemonSet) (ResourceDetail, error) {
+func daemonSetDetail(ctx context.Context, c eventSource, obj *appsv1.DaemonSet) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	conditions, t3 := conditionRows(daemonSetConditions(obj.Status.Conditions))
@@ -1105,7 +1109,7 @@ func daemonSetDetail(ctx context.Context, c *Cluster, obj *appsv1.DaemonSet) (Re
 		Containers: containers, Owners: owners, Events: events, Truncated: t1 || t2 || t3 || t4 || t5 || t6}, nil
 }
 
-func jobDetail(ctx context.Context, c *Cluster, obj *batchv1.Job) (ResourceDetail, error) {
+func jobDetail(ctx context.Context, c eventSource, obj *batchv1.Job) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	conditions, t3 := conditionRows(jobConditions(obj.Status.Conditions))
@@ -1118,7 +1122,7 @@ func jobDetail(ctx context.Context, c *Cluster, obj *batchv1.Job) (ResourceDetai
 		Truncated: t1 || t2 || t3 || t4 || t5 || t6}, nil
 }
 
-func cronJobDetail(ctx context.Context, c *Cluster, obj *batchv1.CronJob) (ResourceDetail, error) {
+func cronJobDetail(ctx context.Context, c eventSource, obj *batchv1.CronJob) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	containers, t3 := containerFields(obj.Spec.JobTemplate.Spec.Template.Spec.Containers, nil)
@@ -1130,7 +1134,7 @@ func cronJobDetail(ctx context.Context, c *Cluster, obj *batchv1.CronJob) (Resou
 		Truncated: t1 || t2 || t3 || t4 || t5}, nil
 }
 
-func podDetail(ctx context.Context, c *Cluster, obj *corev1.Pod) (ResourceDetail, error) {
+func podDetail(ctx context.Context, c eventSource, obj *corev1.Pod) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	conditions, t3 := podConditionFields(obj.Status.Conditions)
@@ -1150,7 +1154,7 @@ func podDetail(ctx context.Context, c *Cluster, obj *corev1.Pod) (ResourceDetail
 		Truncated: t1 || t2 || t3 || t4 || t5 || t6}, nil
 }
 
-func serviceDetail(ctx context.Context, c *Cluster, obj *corev1.Service) (ResourceDetail, error) {
+func serviceDetail(ctx context.Context, c eventSource, obj *corev1.Service) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	owners, t3 := ownerFields(obj.OwnerReferences)
@@ -1160,7 +1164,7 @@ func serviceDetail(ctx context.Context, c *Cluster, obj *corev1.Service) (Resour
 		Labels: labels, Annotations: annotations, Owners: owners, Events: events, Truncated: t1 || t2 || t3 || t4}, nil
 }
 
-func ingressDetail(ctx context.Context, c *Cluster, obj *networkingv1.Ingress) (ResourceDetail, error) {
+func ingressDetail(ctx context.Context, c eventSource, obj *networkingv1.Ingress) (ResourceDetail, error) {
 	labels, t1 := safeFields(obj.Labels, MaxDetailLabels, 120)
 	annotations, t2 := safeFields(obj.Annotations, MaxDetailLabels, 200)
 	owners, t3 := ownerFields(obj.OwnerReferences)

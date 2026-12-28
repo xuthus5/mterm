@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -157,19 +158,23 @@ func (a *app) applyConnectionState(state application.ConnectionState) {
 	}
 	_, paneIndex := pane.Parse(state.Key)
 	if paneIndex > 0 {
+		previous := a.paneStates[state.Key].status
 		a.paneStates[state.Key] = connState{
 			status: state.Status, err: state.Err, latency: state.Latency, exitCode: state.ExitCode,
 		}
 		a.rev.Set(a.rev.Peek() + 1)
+		a.handlePluginDockConnectionState(state.Key, previous, state.Status)
 		return
 	}
 	tabs := slices.Clone(a.tabs.Peek())
 	found := false
+	previousStatus := ""
 	for i := range tabs {
 		if tabs[i].key != tabKey {
 			continue
 		}
 		found = true
+		previousStatus = tabs[i].status
 		if state.Status != "" || tabs[i].status == "connecting" {
 			tabs[i].status = state.Status
 			tabs[i].err = state.Err
@@ -184,15 +189,82 @@ func (a *app) applyConnectionState(state application.ConnectionState) {
 		break
 	}
 	if !found {
+		previous := a.paneStates[state.Key].status
 		a.paneStates[state.Key] = connState{
 			status: state.Status, err: state.Err, latency: state.Latency, exitCode: state.ExitCode,
 		}
 		a.rev.Set(a.rev.Peek() + 1)
+		a.handlePluginDockConnectionState(state.Key, previous, state.Status)
 		return
 	}
 	a.tabs.Set(tabs)
 	a.rev.Set(a.rev.Peek() + 1)
 	a.persistSessions()
+	a.handlePluginDockConnectionState(state.Key, previousStatus, state.Status)
+}
+
+func (a *app) handlePluginDockConnectionState(key, previous, next string) {
+	if key == "" || next == "" {
+		return
+	}
+	if next == "connected" {
+		a.refreshActivePluginDockOnReconnect(key)
+		return
+	}
+	if previous == "connected" {
+		a.pausePluginDockForDisconnectedSession(key)
+	}
+}
+
+func (a *app) pausePluginDockForDisconnectedSession(key string) {
+	if a == nil || a.plugins == nil || key == "" {
+		return
+	}
+	for _, state := range a.plugins.docks {
+		if state != nil && state.key.sessionKey == key {
+			a.stopPluginDockRefresh(state)
+		}
+	}
+	if _, activeKey, ok := a.currentPane(); !ok || activeKey != key {
+		return
+	}
+	mode := a.sessionDockMode[key]
+	if !strings.HasPrefix(mode, "plugin:") {
+		return
+	}
+	state := a.pluginDockState(key, strings.TrimPrefix(mode, "plugin:"))
+	if state == nil || state.paused {
+		return
+	}
+	if state.hasResponse {
+		a.refreshPluginDock(state)
+	} else {
+		a.loadPluginDock(state)
+	}
+}
+
+func (a *app) refreshActivePluginDockOnReconnect(key string) {
+	if a == nil || a.plugins == nil || key == "" {
+		return
+	}
+	_, activeKey, ok := a.currentPane()
+	if !ok || activeKey != key {
+		return
+	}
+	mode := a.sessionDockMode[key]
+	if !strings.HasPrefix(mode, "plugin:") {
+		return
+	}
+	state := a.pluginDockState(key, strings.TrimPrefix(mode, "plugin:"))
+	if state == nil || state.paused {
+		return
+	}
+	a.stopPluginDockRefresh(state)
+	if state.hasResponse {
+		a.refreshPluginDock(state)
+	} else {
+		a.loadPluginDock(state)
+	}
 }
 
 // PromptSecret implements application.SecretPrompter using the modal UI.

@@ -24,7 +24,7 @@ mterm 是一个基于 [MyGo](https://github.com/egoist/mygo) 的原生跨平台 
 - **MCP Server**：内嵌 Streamable HTTP MCP 服务（默认仅回环地址），支持 Bearer/匿名认证、只读/审批/YOLO 策略、全局审批、硬安全边界和脱敏审计。
 - **stdio bridge**：`mterm-mcp` 通过受保护本地 IPC 连接运行中的 mterm，不直接访问数据库或 SSH。
 - **内置 AI 会话助手**：支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 四类协议，均支持流式与非流式响应；支持多提供商与工具调用。
-- **运行时插件系统**：顶部“插件中心”提供签名市场、离线安装、启停、权限确认、配置、日志、更新与回滚；插件以独立进程和版本化 JSON-RPC 运行，不链接主程序。官方 Kubernetes 只读运维与本机系统资源插件作为独立签名包随发行版提供，默认禁用。
+- **运行时插件系统**：顶部“插件中心”提供签名市场、离线安装、启停、权限确认、配置、日志、更新与回滚；插件以独立进程和版本化 JSON-RPC 运行，不链接主程序。官方 Kubernetes 只读运维与系统资源插件作为独立签名包随发行版提供，默认禁用；在 SSH 会话中读取当前远端主机的 Kubernetes 与系统指标，在本地 Shell 会话中才使用本机 kubeconfig 或本机采集器。
 - **签名自动更新**：集成 MyGo updater 插件，默认每日后台检查稳定版本；安装包、更新清单和增量包均带 Ed25519 签名，并提供原生更新窗口与手动检查入口。
 - **本地优先存储**：唯一结构化存储为 bbolt 数据库 `mterm.db`，不读取或迁移旧 JSON 配置。
 
@@ -158,7 +158,7 @@ third_party/mygo/  MyGo 框架源码（仅通过 go.mod replace 引入）
 | [`docs/plugin-system-design.md`](docs/plugin-system-design.md) | 运行时插件、插件中心、会话入口、权限与更新系统设计 |
 | [`docs/ears-plugin-system.md`](docs/ears-plugin-system.md) | 插件系统 EARS 任务清单与阶段门禁 |
 | [`docs/plugin-official-k8s-design.md`](docs/plugin-official-k8s-design.md) | 官方 Kubernetes 只读运维插件设计 |
-| [`docs/plugin-official-system-monitor-design.md`](docs/plugin-official-system-monitor-design.md) | 官方本机系统资源查看插件设计 |
+| [`docs/plugin-official-system-monitor-design.md`](docs/plugin-official-system-monitor-design.md) | 官方系统资源查看插件设计（当前 SSH 会话远端只读 + 本地 Shell 本机采集） |
 | [`docs/plugin-development.md`](docs/plugin-development.md) | 运行时插件 Manifest、权限、RPC、UI、更新与签名开发指南 |
 | [`docs/auto-updates.md`](docs/auto-updates.md) | MyGo 签名自动更新、运行入口与发布流程 |
 | [`docs/ears-ai-mcp.md`](docs/ears-ai-mcp.md) | AI / MCP / 会话助手 EARS 任务清单与验证证据 |

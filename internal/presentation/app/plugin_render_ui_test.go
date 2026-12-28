@@ -364,8 +364,10 @@ func TestPluginProgressSparklineRenders(t *testing.T) {
 	}
 	withTrend := tt.Image()
 	state := a.pluginDockState("h1", status.Installation.ID)
-	state.response.View.Children[0].Values = nil
-	a.pluginDockChanged()
+	withoutTrend := view
+	withoutTrend.Children = append([]pluginapi.View(nil), view.Children...)
+	withoutTrend.Children[0].Values = nil
+	a.pluginDockApplyResponse(state, pluginapi.UIResponse{Revision: 2, View: withoutTrend})
 	tt.Frame()
 	if imageDiff(withTrend, tt.Image()) == 0 {
 		t.Fatal("progress trend values did not render a sparkline")

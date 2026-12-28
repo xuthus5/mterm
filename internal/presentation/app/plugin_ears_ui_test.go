@@ -68,6 +68,43 @@ func accessibleTextStartingWith(t *testing.T, tt *ui.Tester, prefix string) ui.A
 	return ui.AccessInfo{}
 }
 
+func TestOfficialPluginManifestsBindCurrentSession(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		path string
+		want []string
+	}{
+		{path: filepath.Join("plugins", "k8s", "manifest.json"), want: []string{plugin.PermissionFilesSelectedRead, plugin.PermissionNetwork, plugin.PermissionSessionContext, plugin.PermissionSessionK8sRead}},
+		{path: filepath.Join("plugins", "system-monitor", "manifest.json"), want: []string{plugin.PermissionSessionContext, plugin.PermissionSessionSystemRead, plugin.PermissionSystemRead}},
+	}
+	for _, tc := range cases {
+		raw, err := os.ReadFile(filepath.Join(root, tc.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := plugin.DecodeManifest(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.path, err)
+		}
+		if err := plugin.ValidateManifest(manifest, manifest.Target); err != nil {
+			t.Fatalf("%s manifest: %v", tc.path, err)
+		}
+		if len(manifest.Entries) != 1 || manifest.Entries[0].Scope != plugin.ScopeSession {
+			t.Fatalf("%s entries = %+v", tc.path, manifest.Entries)
+		}
+		if manifest.Version != "0.2.0" || manifest.Runtime.Activation != plugin.ActivationLazy {
+			t.Fatalf("%s version/activation = %s/%s", tc.path, manifest.Version, manifest.Runtime.Activation)
+		}
+		permissions, err := plugin.NormalizePermissions(manifest.Permissions)
+		if err != nil || strings.Join(permissions, ",") != strings.Join(tc.want, ",") {
+			t.Fatalf("%s permissions = %v, want %v (err %v)", tc.path, permissions, tc.want, err)
+		}
+	}
+}
+
 func TestK8sOfficialBundleAndToolbarEntry(t *testing.T) {
 	status := officialPluginStatusForUI(t, filepath.Join("plugins", "k8s", "manifest.json"))
 	var opened application.PluginSession
@@ -84,6 +121,9 @@ func TestK8sOfficialBundleAndToolbarEntry(t *testing.T) {
 			return pluginapi.UIResponse{Revision: 1, View: pluginapi.View{Type: "page", Children: []pluginapi.View{{Type: "text", Text: "kubernetes panel"}}}}, nil
 		}
 	})
+	a.tabs.Set([]tabItem{{key: "h1", title: "web-1", status: "connected"}, {key: "h2", title: "db-1", status: "connected"}})
+	a.tabIdx.Set(0)
+	a.selected.Set("h1")
 	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
 	tt.Frame()
 	defer tt.Close()
@@ -103,15 +143,15 @@ func TestK8sOfficialBundleAndToolbarEntry(t *testing.T) {
 		state := a.pluginDockState("h1", status.Installation.ID)
 		return state != nil && state.hasResponse
 	})
-	if opened.HostID != "" || opened.HostName != "" {
-		t.Fatalf("application-scope Kubernetes plugin received SSH host context: %+v", opened)
+	if opened.Key != "h1" || opened.PaneKey != "h1" || opened.HostID != "h1" || opened.HostName != "web-1" || opened.Title != "web-1" || !opened.Remote || !opened.Connected {
+		t.Fatalf("current-session Kubernetes plugin did not receive the active SSH context: %+v", opened)
 	}
 	if a.sessionDockMode["h1"] != "plugin:"+status.Installation.ID {
 		t.Fatalf("Kubernetes dock mode = %q", a.sessionDockMode["h1"])
 	}
 }
 
-func TestSystemMonitorBundleToolbarAndAppScope(t *testing.T) {
+func TestSystemMonitorBundleToolbarAndSessionScope(t *testing.T) {
 	status := officialPluginStatusForUI(t, filepath.Join("plugins", "system-monitor", "manifest.json"))
 	var opened application.PluginSession
 	a, h, _ := newPluginScreenFixture(t, func(manager *fakes.PluginManager) {
@@ -127,6 +167,9 @@ func TestSystemMonitorBundleToolbarAndAppScope(t *testing.T) {
 			return pluginapi.UIResponse{Revision: 1, View: pluginapi.View{Type: "page", Children: []pluginapi.View{{Type: "text", Text: "system panel"}}}}, nil
 		}
 	})
+	a.tabs.Set([]tabItem{{key: "h1", title: "web-1", status: "connected"}, {key: "h2", title: "db-1", status: "connected"}})
+	a.tabIdx.Set(0)
+	a.selected.Set("h1")
 	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
 	tt.Frame()
 	defer tt.Close()
@@ -142,8 +185,8 @@ func TestSystemMonitorBundleToolbarAndAppScope(t *testing.T) {
 		state := a.pluginDockState("h1", status.Installation.ID)
 		return state != nil && state.hasResponse
 	})
-	if opened.HostID != "" || opened.HostName != "" || opened.Title != "" {
-		t.Fatalf("application-scope System Monitor plugin received session details: %+v", opened)
+	if opened.Key != "h1" || opened.PaneKey != "h1" || opened.HostID != "h1" || opened.HostName != "web-1" || opened.Title != "web-1" || !opened.Remote || !opened.Connected {
+		t.Fatalf("current-session System Monitor plugin did not receive the active SSH context: %+v", opened)
 	}
 }
 

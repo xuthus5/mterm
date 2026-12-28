@@ -7,12 +7,25 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func configureProcessGroup(cmd *exec.Cmd) {}
+func hiddenProcessAttributes() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+}
+
+func configureProcessGroup(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	cmd.SysProcAttr = hiddenProcessAttributes()
+}
 
 func attachProcessTree(cmd *exec.Cmd) (func(), error) {
 	if cmd == nil || cmd.Process == nil {
@@ -51,6 +64,8 @@ func killProcessTree(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+	kill.SysProcAttr = hiddenProcessAttributes()
+	_ = kill.Run()
 	return cmd.Process.Kill()
 }

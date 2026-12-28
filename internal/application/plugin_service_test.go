@@ -79,6 +79,12 @@ func (f *fakePluginManager) GlobalUpdateSettings() PluginUpdateSettings {
 func (f *fakePluginManager) SetGlobalUpdateSettings(context.Context, PluginUpdateSettings) error {
 	return nil
 }
+func (f *fakePluginManager) PluginCenterSettings() PluginCenterSettings {
+	return PluginCenterSettings{}
+}
+func (f *fakePluginManager) SetPluginCenterSettings(context.Context, PluginCenterSettings) error {
+	return nil
+}
 func (f *fakePluginManager) SubscribeChanges(fn func()) func() { return func() {} }
 func (f *fakePluginManager) Restore(context.Context) error     { return nil }
 func (f *fakePluginManager) Close() error                      { f.closed = true; return nil }

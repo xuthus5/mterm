@@ -5,7 +5,7 @@
     "intervalSeconds": {
       "type": "integer",
       "title": "Sample interval (seconds)",
-      "description": "Sampling runs only while the panel is visible. Allowed values are 1, 2, 5 or 10 seconds.",
+      "description": "Sampling runs only while the panel is visible; SSH sessions use mterm's fixed remote read-only probe and local shells use the in-plugin collector. Allowed values are 1, 2, 5 or 10 seconds.",
       "minimum": 1,
       "maximum": 10,
       "default": 1

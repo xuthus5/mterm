@@ -228,13 +228,14 @@ func TestSystemMonitorSamplingPauseAndNoReentry(t *testing.T) {
 	// A slow sample cannot be entered twice.
 	blocking := &fakeCollector{started: make(chan struct{}, 1), release: make(chan struct{})}
 	guarded := NewService(blocking)
+	guardedState := guarded.stateFor(nil)
 	done := make(chan struct{})
 	go func() {
-		guarded.sample(context.Background())
+		guarded.sample(context.Background(), guardedState)
 		close(done)
 	}()
 	<-blocking.started
-	guarded.sample(context.Background())
+	guarded.sample(context.Background(), guardedState)
 	if blocking.calls.Load() != 1 {
 		t.Fatalf("reentrant sampling calls = %d", blocking.calls.Load())
 	}
@@ -280,7 +281,8 @@ func TestSystemMonitorBoundedHistoryNoTelemetry(t *testing.T) {
 		openView(t, service)
 	}
 	service.mu.Lock()
-	historyLengths := []int{len(service.history.CPU), len(service.history.Memory), len(service.history.NetRX), len(service.history.NetTX)}
+	state := service.states["local"]
+	historyLengths := []int{len(state.history.CPU), len(state.history.Memory), len(state.history.NetRX), len(state.history.NetTX)}
 	service.mu.Unlock()
 	for _, length := range historyLengths {
 		if length > MaxHistoryPoints {
@@ -422,7 +424,7 @@ func TestSystemMonitorLifecycleAndRace(t *testing.T) {
 		t.Fatal("Close did not release collector")
 	}
 	service.mu.Lock()
-	history := service.history.Clone()
+	history := service.states["local"].history.Clone()
 	service.mu.Unlock()
 	if len(history.CPU) != 0 || len(history.Memory) != 0 {
 		t.Fatalf("Close retained history: %+v", history)
@@ -450,7 +452,7 @@ func TestSystemMonitorLifecycleAndRace(t *testing.T) {
 		t.Fatal("cancelled collection did not return")
 	}
 	cancellable.mu.Lock()
-	hasSample := cancellable.hasSample
+	hasSample := cancellable.states["local"].hasSample
 	cancellable.mu.Unlock()
 	if hasSample {
 		t.Fatal("cancelled collection published a sample")

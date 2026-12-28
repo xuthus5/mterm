@@ -55,7 +55,7 @@
 | `window_state` | 窗口 `StateKey` | `mygo.WindowState` JSON（保留 Windows 像素字段） |
 | `tunnels` | `tunnelID` | `model.TunnelProfile` JSON（不含运行态监听与快照） |
 | `plugins` | `pluginID` | 插件安装记录 `plugin.Installation` JSON（版本、固定发布者公钥、权限、启用状态、更新与回滚元数据） |
-| `plugin_state` | `<pluginID>#data/<namespace>/<key>`、`_host#plugin-config:<id>`、`_host#plugin-sources`、`_host#plugin-global-update` | 插件私有状态/配置与宿主插件设置 JSON；单值有大小上限 |
+| `plugin_state` | `<pluginID>#data/<namespace>/<key>`、`_host#plugin-config:<id>`、`_host#plugin-sources`、`_host#plugin-global-update`、`_host#plugin-center-settings` | 插件私有状态/配置与宿主插件设置 JSON（含插件中心代理配置）；单值有大小上限 |
 
 ### 3.1 设置分组
 

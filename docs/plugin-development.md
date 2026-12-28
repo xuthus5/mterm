@@ -7,7 +7,7 @@
 主程序只向插件提供以下能力：
 
 - 进程隔离与监督：独立进程、stdin/stdout 换行分隔 JSON-RPC 2.0、stderr 有界日志、超时/取消、崩溃退避和隔离；
-- 权限代理：主机摘要、会话摘要、远程命令、SFTP、隧道、插件私有状态/密钥、通知、剪贴板、外部链接、用户选择文件和外部动作审批；
+- 权限代理：主机摘要、会话摘要、当前 SSH 会话的只读系统指标与 Kubernetes 查询、远程命令、SFTP、隧道、插件私有状态/密钥、通知、剪贴板、外部链接、用户选择文件和外部动作审批；
 - 声明式 UI：插件返回数据视图树，宿主负责测量、布局、主题、字体、焦点环和无障碍；
 - 统一更新：主程序检查候选、下载、校验签名、确认权限、原子切换和回滚，插件不得自行替换正式安装目录。
 
@@ -62,6 +62,7 @@ LICENSE
 - `target` 只能是 `linux|windows|darwin` × `amd64|arm64`，市场只选择当前目标；
 - `activation` 只允许 `lazy` 或 `background`；`background` 插件不得声明入口；
 - 每个插件最多一个 `session.toolbar` 入口；支持 `session.dock`、`menu` 和独立插件窗口；
+- `scope=current-session` 将面板绑定到打开它的窗格；`scope=application` 不接收主机摘要，也不会收到 `session.remote=true`；
 - `permissions` 只能使用已知权限枚举，未知权限拒绝；权限默认不授予；
 - 生产 Manifest 必须声明合法 `update` 契约，不能省略 provider 静默跳过更新；
 - 未知 Manifest 字段会被忽略以便 v1 向后兼容，未知枚举、越界路径和控制字符会被拒绝。
@@ -72,6 +73,8 @@ LICENSE
 |---|---|---|
 | `hosts:read` | 读取脱敏主机摘要 | 低 |
 | `session:context` | 读取插件入口传入的当前会话元数据 | 低 |
+| `session:system-read` | 由主程序固定只读探针读取当前已连接 SSH 会话的系统指标 | 中 |
+| `session:k8s-read` | 由主程序固定只读白名单通过当前 SSH 会话查询 Kubernetes 资源 | 中 |
 | `ssh:execute` | 通过核心 Ops/Policy/Approval/Audit 执行远端命令 | 高 |
 | `sftp:read` / `sftp:write` | 通过核心 SFTP 服务读写远端文件 | 中 / 高 |
 | `tunnels:manage` | 通过核心确认和审计管理隧道 | 高 |
@@ -100,12 +103,15 @@ stdin/stdout 使用换行分隔 JSON-RPC 2.0，每帧不超过 4 MiB，必须是
 
 宿主发送的请求 ID 是单调整数；插件必须原样回传。取消通知参数为 `{"id": <请求ID>, "method": "<方法>"}`。插件应把取消传播到正在进行的采样、Kubernetes API 或下载任务。
 
+协议是双向的：插件在处理 `plugin.ui.call` 时可以同时向宿主发送 `host.*` 请求。宿主响应与宿主发来的请求共用同一条 stdout 帧流，按 JSON-RPC 帧结构区分。公开 `HostClient`（`pluginapi.NewHostClient`）负责在唯一 stdout 上串行化写帧、按 ID 多路复用等待响应，并在上下文取消时发送 `plugin.cancel` 通知；插件应使用它而不是直接并发写 stdout。
+
 ### 3.2 宿主 API
 
 插件通过宿主请求调用以下方法（宿主逐项检查当前已授予权限）：
 
 ```text
 host.hosts.list           host.session.get
+host.session.system.snapshot   host.session.kubectl
 host.storage.get          host.storage.set          host.storage.delete      host.storage.list
 host.secrets.get          host.secrets.set          host.secrets.delete
 host.notify               host.clipboard.write      host.links.open
@@ -114,15 +120,24 @@ host.tunnels.list         host.tunnels.start        host.tunnels.stop
 host.action.request       host.action.complete
 ```
 
-缺少权限返回 JSON-RPC 错误码 `-32003` 和 `permission_denied`。通知、剪贴板和外部链接还必须发生在宿主发起的用户可见 UI 调用期间；后台静默调用会被拒绝。插件不能访问 `host.updater.*`、`host.policy.*`、`host.credentials.*`、`host.database.*` 或其他插件状态。外部动作必须通过 `host.action.request` 获得用户审批的一次性 lease，执行完成后调用 `host.action.complete`，失败不得自动重试。
+缺少权限返回 JSON-RPC 错误码 `-32003`，错误 `data.reason` 为 `permission_denied`（公开常量 `HostErrorCodePermissionDenied`、`HostErrorReasonPermissionDenied`）。插件应把该错误与上游集群 RBAC/Forbidden 区分开，显示 `Permission required`，不得改用本地数据源或本地配置。通知、剪贴板和外部链接还必须发生在宿主发起的用户可见 UI 调用期间；后台静默调用会被拒绝。插件不能访问 `host.updater.*`、`host.policy.*`、`host.credentials.*`、`host.database.*` 或其他插件状态。外部动作必须通过 `host.action.request` 获得用户审批的一次性 lease，执行完成后调用 `host.action.complete`，失败不得自动重试。
+
+`host.session.system.snapshot` 与 `host.session.kubectl` 只服务当前已连接的 SSH 会话，必须同时拥有 `session:context` 和对应只读权限：
+
+- 请求只携带插件入口收到的 `sessionKey`；宿主从自身保存的会话绑定中解析 `hostId` 与窗格，不信任插件提供的任意主机或命令。
+- 系统快照由宿主固定只读探针采集，Kubernetes 查询只接受 `contexts`、`list`、`get`、`logs` 和固定资源白名单；Secret、raw、exec、delete、apply 等请求直接拒绝。
+- 远端返回经大小上限、UTF-8、控制字符和脱敏处理；失败返回结构化 `reason`（如 `session_disconnected`、`kubectl_missing`、`kubectl_forbidden`），插件必须显示远端不可用状态，不得静默改用本地数据。
+- 本地 Shell 会话没有 SSH 传输；需要本机数据的插件应检测 `SessionInfo.remote == false` 后使用自己的本机实现，而不是请求上述宿主方法。
 
 ## 4. 声明式 UI
 
-`plugin.ui.call` 的参数是 `UIRequest`：`action` 为 `open`、`event` 或 `config`；`entryId` 标识 Manifest 入口；`session` 只包含宿主显式传入的当前会话元数据，不包含终端缓冲区。返回值是 `UIResponse`，其中 `view` 是声明式 `View` 树。
+`plugin.ui.call` 的参数是 `UIRequest`：`action` 为 `open`、`event` 或 `config`；`entryId` 标识 Manifest 入口；`session` 只包含宿主显式传入的当前会话元数据，不包含终端缓冲区。`session.remote` 表示当前窗格是否为 SSH 会话：即使插件未获授 `session:context` 导致 `hostId`/`hostName`/`connected` 被剥离，`remote` 仍会保留，插件据此避免把远端会话误判成本机。返回值是 `UIResponse`，其中 `view` 是声明式 `View` 树。
 
 支持的组件：`page`、`section`、`row`、`stack`、`card`、`text`、`markdown`、`code`、`log`、`list`、`table`、`status`、`progress`、`badge`、`form`、`text_input`、`textarea`、`select`、`switch`、`number`、`button`、`toolbar`、`confirm`、`empty`、`banner`、`error`。
 
 宿主在面板可见期间按 `RefreshMs` 发送 `event.kind="refresh"`；用户点击按钮或提交表单时发送 `event.kind="action"` 并携带 `action` 与 `value`。按钮使用 `actionId` 时，宿主会把表单值包装进 `value`；使用 `method` 时，宿主直接以 `method` 作为 action、以 `methodArgs` 作为 `value`。只有用户动作调用期间的宿主通知/剪贴板请求会被视为交互式，定时刷新不授予交互式宿主能力。
+
+刷新返回 `View` 快照时，宿主会按结构签名对比：组件类型、层级、表单选项和表格列不变时，只在原节点上更新文本、状态、进度、按钮标签/禁用态和表格单元格，不重建整个 dock，也不会重置滚动位置。新增/移除组件或列定义变化时只重建内容区，并使用 `ScrollState` 保留滚动位置；插件应保持稳定的组件结构与列定义以减少局部重建。插件无需实现额外的增量协议。
 
 限制：最多 1000 节点、24 层嵌套、64 KiB 文本、500 个列表项、32 列、256 个子节点、60 个趋势点。组件不能指定颜色、字体、任意像素布局或原生控件；宿主统一使用应用字体、主题、焦点环、列表裁剪和 Tooltip。`progress.values` 会按当前主题绘制有界 sparkline，用于 CPU/内存等趋势；列宽、趋势值、动作参数和禁用状态都会被宿主再次校验。动作只能通过 `ActionID`/`Method` 返回标准 `UIEvent`，未知动作会被拒绝。`RefreshMs` 在 500–600000 ms 之间；仅当面板可见时宿主才刷新，切换工具坞、切换窗格、最小化或隐藏窗口会暂停定时器、取消请求并在恢复后刷新。
 
@@ -138,6 +153,8 @@ Markdown 只使用宿主安全解析器；链接只能在用户点击且插件�
 - `github-release`：按仓库、`tagPrefix`、`assetPattern` 与当前平台资产查找稳定/预发布版本；
 - `plugin-callback`：通过 RPC `plugin.update/check`、`fetch`、`cancel` 获取有界分块；
 - `local-directory`：离线目录中的 `index.json` 或 `.mterm-plugin` 包，用于本地开发与内网。
+
+主程序执行的市场索引、插件包安装、`https-json`/`github-release` 更新检查、GitHub 资产及更新包下载统一使用插件中心设置的自定义代理；未配置时跟随系统代理环境变量。`plugin-callback` 的网络请求由插件进程自行发起，主程序不会把可能包含凭据的宿主代理配置注入第三方子进程；回调返回的下载内容仍由主程序重新校验签名、摘要和大小。
 
 标准索引结构：
 
@@ -157,6 +174,8 @@ Markdown 只使用宿主安全解析器；链接只能在用户点击且插件�
 ```
 
 更新源只是候选来源：下载后主程序仍会验证大小、SHA-256、固定发布者公钥签名、插件 ID、版本、目标平台和 Manifest 摘要（索引或 callback 提供 `manifestDigest` 时强制比对）。更新默认只检查不自动安装；新增权限或新增后台能力必须展示权限 diff 并等待用户确认，拒绝时旧版本保持不变。新版本在 staging 验证后原子切换；启动/握手失败自动回滚到上一版本且只通知一次。网络错误、429/5xx 有有界退避，调度器会按退避时间真正重试，但不会无限重试。
+
+主程序内置的官方插件包同样遵循上述规则：更高版本可以作为更新候选，但新增权限必须通过更新确认对话框逐项批准；调度器和自动安装路径在检测到权限扩张时只会等待确认，不会自动授权。
 
 ## 6. 签名、信任与发布
 
@@ -198,6 +217,7 @@ go run ./cmd/mterm
 ## 8. 兼容性与迁移
 
 - v1 添加字段时，插件和宿主都必须忽略未知字段；不能依赖字段顺序或额外 JSON 字段。
+- 当前 v1 新增的 `SessionInfo.remote`、`host.session.system.snapshot` 与 `host.session.kubectl` 均为可忽略的向后兼容扩展；旧宿主会返回 `method_not_found`，插件应显示不可用而不是回退错误的数据源。
 - 删除字段、改变已有字段语义、改变 RPC 方法或 UI 组件约束时升级主版本，不进行最佳努力加载。
 - `minHostVersion` 建议使用当前应用最低版本；宿主升级时不会自动授予新增权限，也不会自动把内置官方插件降级到更旧版本。
 - 官方内置包随应用资源分发但默认禁用；用户手动安装/启用后才激活。卸载后可从内置包重新安装，但不会在下次启动时自动恢复。

@@ -1,13 +1,17 @@
 # mterm System Monitor plugin
 
-Official read-only example plugin for local host metrics. It is built as an
-independent Go module and `.mterm-plugin` package; it is never linked into the
-main `mterm` executable.
+Official read-only system metrics plugin for the current terminal session. In
+an SSH session it asks mterm's host to run its fixed read-only Linux probe over
+the live SSH transport that owns that pane; in a local shell session it uses the
+in-plugin cross-platform collector. It is built as an independent Go module and
+`.mterm-plugin` package and is never linked into the main `mterm` executable.
 
-The plugin reads CPU, memory, swap, uptime, load average, disks, network
-counters and process summaries through the cross-platform pure-Go `gopsutil`
-library. It never calls shell commands, never reads process command lines or
-environments, never writes telemetry and never persists sample history.
+The plugin displays CPU, memory, swap, uptime, load average, disks, network
+counters and process summaries for the active SSH session without substituting
+local metrics when the remote probe fails or the session is disconnected. The
+local collector uses `gopsutil`; the plugin itself never accepts a command from
+a remote response, never reads process command lines or environments, never
+writes telemetry and never persists sample history.
 
 Samples run only while the declarative dock panel is visible. History is kept
 in memory for at most 60 points per series and is released when the plugin

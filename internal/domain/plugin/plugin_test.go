@@ -170,7 +170,11 @@ func TestPluginSemVerAndCandidateSelection(t *testing.T) {
 }
 
 func TestPluginPermissionCatalog(t *testing.T) {
-	required := []string{PermissionHostsRead, PermissionSSHExecute, PermissionSFTPWrite, PermissionTunnelsManage, PermissionSecretsSelf, PermissionClipboardWrite, PermissionLinksOpen}
+	required := []string{
+		PermissionHostsRead, PermissionSessionContext, PermissionSessionSystemRead, PermissionSessionK8sRead,
+		PermissionSSHExecute, PermissionSFTPWrite, PermissionTunnelsManage, PermissionSecretsSelf,
+		PermissionClipboardWrite, PermissionLinksOpen,
+	}
 	for _, name := range required {
 		info, ok := PermissionInfoByName(name)
 		if !ok || info.Title == "" || info.Description == "" || info.Risk == "" {

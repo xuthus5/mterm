@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -193,7 +194,8 @@ func TestK8sReadOnlyViewsAndDetailUI(t *testing.T) {
 		cluster.KindJobs, cluster.KindCronJobs, cluster.KindPods, cluster.KindServices, cluster.KindIngresses, cluster.KindEvents} {
 		response = sendUIAction(t, f.service, "view:"+kind, nil)
 		f.service.mu.Lock()
-		active, dataErr := f.service.active, f.service.data.Error
+		state := f.service.states["local"]
+		active, dataErr := state.active, state.data.Error
 		f.service.mu.Unlock()
 		if active != kind || dataErr != nil {
 			t.Fatalf("kind view %s active=%q error=%+v", kind, active, dataErr)
@@ -279,6 +281,50 @@ func TestK8sKubeconfigSelectionInPlugin(t *testing.T) {
 	}
 }
 
+func TestK8sConfigureDoesNotReadLocalKubeconfigUntilLocalSession(t *testing.T) {
+	path := pluginKubeconfig(t)
+	local := cluster.NewManager(func(context.Context, cluster.Config) (*cluster.Cluster, error) {
+		return nil, errors.New("local client disabled in this test")
+	})
+	var factoryCalls atomic.Int64
+	remote := &pluginRemoteSource{contexts: []string{"prod"}, current: "prod"}
+	service := NewServiceWithRemote(local, func(string) cluster.RemoteSource {
+		factoryCalls.Add(1)
+		return remote
+	})
+	t.Cleanup(service.Close)
+	raw, _ := json.Marshal(cluster.Config{KubeconfigPath: path, RefreshIntervalSeconds: 30})
+	if err := service.Configure(context.Background(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if local.Config().KubeconfigPath != "" || len(local.Contexts()) != 0 {
+		t.Fatalf("startup configuration read local kubeconfig: cfg=%+v contexts=%v", local.Config(), local.Contexts())
+	}
+
+	remoteSession := remotePluginSession("pane-1", "h1", "web-1", true)
+	if _, err := service.HandleUI(context.Background(), pluginapi.UIRequest{Action: "open", Session: remoteSession}); err != nil {
+		t.Fatal(err)
+	}
+	if factoryCalls.Load() != 1 || local.Config().KubeconfigPath != "" || len(local.Contexts()) != 0 {
+		t.Fatalf("remote session read local kubeconfig: factories=%d cfg=%+v contexts=%v", factoryCalls.Load(), local.Config(), local.Contexts())
+	}
+	updated, _ := json.Marshal(cluster.Config{KubeconfigPath: path, RefreshIntervalSeconds: 60})
+	if _, err := service.HandleUI(context.Background(), pluginapi.UIRequest{Action: "config", Value: updated}); err != nil {
+		t.Fatal(err)
+	}
+	if local.Config().KubeconfigPath != "" || len(local.Contexts()) != 0 || service.states["local"] != nil {
+		t.Fatalf("config action for remote-only session read local kubeconfig: cfg=%+v contexts=%v", local.Config(), local.Contexts())
+	}
+
+	localSession := &pluginapi.SessionInfo{Key: "local-1", Connected: true}
+	if _, err := service.HandleUI(context.Background(), pluginapi.UIRequest{Action: "open", Session: localSession}); err != nil {
+		t.Fatal(err)
+	}
+	if local.Config().KubeconfigPath != path || !slices.Contains(local.Contexts(), "prod") {
+		t.Fatalf("local session did not configure kubeconfig: cfg=%+v contexts=%v", local.Config(), local.Contexts())
+	}
+}
+
 func TestK8sContextSwitchInPlugin(t *testing.T) {
 	f := newPluginFixture(t)
 	f.configure(t, "prod", "default")
@@ -320,7 +366,8 @@ func TestK8sPodLogsUIStateAndCleanup(t *testing.T) {
 	response = sendUIAction(t, f.service, "back", nil)
 	response = sendUIAction(t, f.service, "view:"+cluster.KindNodes, nil)
 	f.service.mu.Lock()
-	loaded, buffered := f.service.podLoaded, f.service.podLogs
+	state := f.service.states["local"]
+	loaded, buffered := state.podLoaded, state.podLogs
 	f.service.mu.Unlock()
 	if loaded || buffered != "" {
 		t.Fatalf("pod logs persisted after leaving detail: loaded=%t bytes=%d", loaded, len(buffered))

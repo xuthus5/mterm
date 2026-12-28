@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,6 +82,8 @@ type Config struct {
 	DisableScheduler     bool
 	officialPublisherKey string
 	officialMarketKey    string
+	httpProxyTransport   *http.Transport
+	httpProxyFallback    func(*http.Request) (*url.URL, error)
 }
 
 type runtimeRecord struct {
@@ -139,6 +142,10 @@ type Manager struct {
 	nextListener   uint64
 	sources        []application.PluginSource
 	globalUpdate   application.PluginUpdateSettings
+	centerSettings application.PluginCenterSettings
+	centerMu       sync.RWMutex
+	centerSaveMu   sync.Mutex
+	proxyURL       *url.URL
 	updates        map[string]application.PluginUpdateStatus
 	prepared       map[string]preparedUpdate
 	updateFailures map[string]int
@@ -158,6 +165,8 @@ type Manager struct {
 	startCancels map[string]context.CancelFunc
 	updateLocks  map[string]*sync.Mutex
 	logMu        sync.Mutex
+	auditMu      sync.Mutex
+	auditRecent  map[string]time.Time
 	sourceMu     sync.Mutex
 	uiMu         sync.RWMutex
 	notifyFn     func(pluginID, title, body, tone string)
@@ -214,13 +223,39 @@ func NewManager(cfg Config) (*Manager, error) {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	}
+	httpTimeout := cfg.HTTPClient.Timeout
+	if httpTimeout <= 0 {
+		httpTimeout = 30 * time.Second
+	}
 	baseTransport := cfg.HTTPClient.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
+	if wrapped, ok := baseTransport.(*dynamicProxyRoundTripper); ok {
+		baseTransport = wrapped.base
+	}
+	var (
+		proxyTransport *http.Transport
+		fallbackProxy  func(*http.Request) (*url.URL, error)
+	)
+	switch transport := baseTransport.(type) {
+	case nil:
+		proxyTransport = cloneDefaultHTTPTransport()
+		fallbackProxy = proxyTransport.Proxy
+	case *http.Transport:
+		proxyTransport = transport.Clone()
+		if cfg.httpProxyTransport == transport {
+			fallbackProxy = cfg.httpProxyFallback
+		} else {
+			fallbackProxy = proxyTransport.Proxy
+		}
+	}
+	var clientTransport http.RoundTripper
+	if proxyTransport != nil {
+		clientTransport = proxyTransport
+	} else {
+		clientTransport = baseTransport
 	}
 	cfg.HTTPClient = &http.Client{
-		Transport: baseTransport,
-		Timeout:   cfg.HTTPClient.Timeout,
+		Transport: clientTransport,
+		Timeout:   httpTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("插件网络请求重定向次数超过上限")
@@ -231,8 +266,9 @@ func NewManager(cfg Config) (*Manager, error) {
 			return nil
 		},
 	}
-	if cfg.HTTPClient.Timeout <= 0 {
-		cfg.HTTPClient.Timeout = 30 * time.Second
+	if proxyTransport != nil {
+		cfg.httpProxyTransport = proxyTransport
+		cfg.httpProxyFallback = fallbackProxy
 	}
 	if cfg.UpdateCheckInterval <= 0 {
 		cfg.UpdateCheckInterval = 24 * time.Hour
@@ -287,7 +323,21 @@ func NewManager(cfg Config) (*Manager, error) {
 		prepared:     map[string]preparedUpdate{},
 		nextUpdateAt: map[string]time.Time{}, startLocks: map[string]*sync.Mutex{}, startCancels: map[string]context.CancelFunc{}, updateLocks: map[string]*sync.Mutex{},
 		sessions: map[string]map[string]pluginapi.SessionInfo{}, lastSession: map[string]pluginapi.SessionInfo{},
-		leases: map[string]actionLeaseRecord{},
+		auditRecent: map[string]time.Time{},
+		leases:      map[string]actionLeaseRecord{},
+	}
+	if proxyTransport != nil {
+		proxyTransport.Proxy = func(req *http.Request) (*url.URL, error) {
+			if proxy := m.currentProxyURL(); proxy != nil {
+				return proxy, nil
+			}
+			if fallbackProxy != nil {
+				return fallbackProxy(req)
+			}
+			return nil, nil
+		}
+	} else if baseTransport != nil {
+		m.config.HTTPClient.Transport = newDynamicProxyRoundTripper(m, baseTransport)
 	}
 	m.notifyFn = cfg.Notify
 	m.openURLFn = cfg.OpenURL
@@ -2244,12 +2294,19 @@ func firstEntryID(entries []plugin.Entry) string {
 }
 
 func toProtocolSession(s application.PluginSession) *pluginapi.SessionInfo {
-	return &pluginapi.SessionInfo{Key: s.Key, TabKey: s.TabKey, PaneKey: s.PaneKey, Title: s.Title, HostID: s.HostID, HostName: s.HostName, Connected: s.Connected}
+	return &pluginapi.SessionInfo{
+		Key: s.Key, TabKey: s.TabKey, PaneKey: s.PaneKey, Title: s.Title,
+		HostID: s.HostID, HostName: s.HostName, Connected: s.Connected,
+		Remote: s.Remote || strings.TrimSpace(s.HostID) != "",
+	}
 }
 
 func sessionForPlugin(item plugin.Installation, session application.PluginSession) *pluginapi.SessionInfo {
 	if !containsString(item.ActivePermissions(), plugin.PermissionSessionContext) {
-		return &pluginapi.SessionInfo{Key: session.Key, TabKey: session.TabKey, PaneKey: session.PaneKey}
+		return &pluginapi.SessionInfo{
+			Key: session.Key, TabKey: session.TabKey, PaneKey: session.PaneKey,
+			Remote: session.Remote || strings.TrimSpace(session.HostID) != "",
+		}
 	}
 	return toProtocolSession(session)
 }
@@ -2260,7 +2317,7 @@ func pluginSessionValue(info *pluginapi.SessionInfo) application.PluginSession {
 	}
 	return application.PluginSession{
 		Key: info.Key, TabKey: info.TabKey, PaneKey: info.PaneKey, Title: info.Title,
-		HostID: info.HostID, HostName: info.HostName, Connected: info.Connected,
+		HostID: info.HostID, HostName: info.HostName, Connected: info.Connected, Remote: info.Remote,
 	}
 }
 

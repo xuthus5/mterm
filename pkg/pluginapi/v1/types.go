@@ -35,6 +35,11 @@ const (
 	HostActionAsk   = "host.action.request"
 )
 
+const (
+	HostErrorCodePermissionDenied   = -32003
+	HostErrorReasonPermissionDenied = "permission_denied"
+)
+
 type RPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -100,6 +105,7 @@ type SessionInfo struct {
 	HostID    string `json:"hostId,omitempty"`
 	HostName  string `json:"hostName,omitempty"`
 	Connected bool   `json:"connected,omitempty"`
+	Remote    bool   `json:"remote,omitempty"`
 }
 
 type Entry struct {

@@ -43,6 +43,8 @@ const (
 const (
 	PermissionHostsRead         = "hosts:read"
 	PermissionSessionContext    = "session:context"
+	PermissionSessionSystemRead = "session:system-read"
+	PermissionSessionK8sRead    = "session:k8s-read"
 	PermissionSSHExecute        = "ssh:execute"
 	PermissionSFTPRead          = "sftp:read"
 	PermissionSFTPWrite         = "sftp:write"
@@ -77,6 +79,8 @@ type PermissionInfo struct {
 var permissionCatalog = []PermissionInfo{
 	{PermissionHostsRead, "读取主机摘要", "读取已保存主机的名称、地址、端口、用户和分组；不包含密码、私钥或口令。", PermissionRiskLow, true},
 	{PermissionSessionContext, "读取当前会话上下文", "读取插件入口显式传入的当前会话标题、主机名称和连接状态；不读取终端缓冲区。", PermissionRiskLow, true},
+	{PermissionSessionSystemRead, "读取当前远端会话系统指标", "仅访问当前已连接 SSH 会话绑定的远端主机，由主程序使用固定只读探针采集 CPU、内存、磁盘、网络与进程摘要；不执行插件提供的命令。", PermissionRiskElevated, true},
+	{PermissionSessionK8sRead, "读取当前远端会话 Kubernetes 资源", "仅访问当前已连接 SSH 会话绑定的远端主机，由主程序按固定只读白名单调用远端 kubectl 查询资源、详情和有限日志；不访问 Secret，不执行任意命令或写操作。", PermissionRiskElevated, true},
 	{PermissionSSHExecute, "执行远端命令", "通过主程序策略、审批和审计执行远端命令。", PermissionRiskHigh, true},
 	{PermissionSFTPRead, "读取远端文件", "通过主程序 SFTP 服务和审计读取远端路径。", PermissionRiskElevated, true},
 	{PermissionSFTPWrite, "写入远端文件", "通过主程序策略、审批和审计写入或删除远端文件。", PermissionRiskHigh, true},

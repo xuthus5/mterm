@@ -9,7 +9,7 @@
 本轮保留两个官方后端外置方案：
 
 - **Kubernetes 只读运维**：`io.github.xuthus5.mterm.plugins.k8s`，独立二进制 `mterm-plugin-k8s`。
-- **本机系统资源**：`io.github.xuthus5.mterm.plugins.system-monitor`，独立二进制 `mterm-plugin-system-monitor`。
+- **系统资源**：`io.github.xuthus5.mterm.plugins.system-monitor`，独立二进制 `mterm-plugin-system-monitor`。
 
 拆分后主程序可执行文件从 **57.69 MiB** 降到 **32.73 MiB**（`-24.96 MiB`，`-43.3%`），不含内置插件资源的主程序安装包从 **20.58 MiB** 降到 **13.28 MiB**（`-7.30 MiB`，`-35.5%`）；启动 RSS 中位数从 **233.1 MiB** 降到 **215.4 MiB**（`-17.7 MiB`，`-7.6%`）。RPC 往返成本在几十微秒以内，对运维/监控低频面板可接受。
 
@@ -39,6 +39,8 @@ Linux `amd64` 官方插件包：
 | 两个签名包合计 | 11,379,955 B（10.85 MiB） |
 
 说明：核心拆分主程序安装包与全部链接对照相比减少 **7.30 MiB**；若把两个官方包一并放进应用资源，总发行归档比全部链接对照增加 **3.52 MiB**，主要来自两个独立 Go runtime 和已压缩 ZIP 的不可再压缩性。主程序可执行文件与核心安装包的正收益成立，且插件可独立更新，故保留拆分。
+
+第 2–4 节的体积、启动内存与 RPC 数据为 `0.1.0` 阶段基准快照。`0.2.0` 保留外置拆分，并增加当前 SSH 会话远端只读能力与双工宿主通信；Linux `amd64` 两个签名包实测为 `mterm-plugin-k8s-0.2.0-linux-amd64.mterm-plugin` 9,807,578 B（9.35 MiB）、`mterm-plugin-system-monitor-0.2.0-linux-amd64.mterm-plugin` 1,632,019 B（1.56 MiB），合计 11,439,597 B（10.91 MiB）。
 
 ## 3. 启动内存
 

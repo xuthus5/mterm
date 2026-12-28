@@ -4,6 +4,8 @@ package plugins
 
 import "golang.org/x/sys/windows"
 
+const stillActiveExitCode = 259
+
 func testProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -17,5 +19,5 @@ func testProcessAlive(pid int) bool {
 	if err := windows.GetExitCodeProcess(handle, &code); err != nil {
 		return false
 	}
-	return code == windows.STILL_ACTIVE
+	return code == stillActiveExitCode
 }

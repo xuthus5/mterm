@@ -52,6 +52,53 @@ type pluginDockState struct {
 	refreshTimer  *time.Timer
 	refreshSeq    uint64
 	cancelRequest context.CancelFunc
+	scroll        *ui.ScrollState
+	view          *ui.Signal[pluginapi.View]
+	status        *ui.Signal[pluginDockStatus]
+}
+
+type pluginDockStatus struct {
+	loading     bool
+	refreshing  bool
+	hasResponse bool
+	err         string
+}
+
+func (s *pluginDockState) ensureReactiveState() {
+	if s == nil {
+		return
+	}
+	if s.scroll == nil {
+		s.scroll = ui.NewScrollState()
+	}
+	if s.view == nil {
+		s.view = ui.NewSignalFunc(s.response.View, func(a, b pluginapi.View) bool {
+			return reflect.DeepEqual(a, b)
+		})
+	}
+	if s.status == nil {
+		s.status = ui.NewSignal(pluginDockStatus{
+			loading: s.loading, refreshing: s.refreshing, hasResponse: s.hasResponse, err: s.err,
+		})
+	}
+}
+
+func (s *pluginDockState) syncReactiveState() {
+	if s == nil {
+		return
+	}
+	s.ensureReactiveState()
+	s.view.Set(s.response.View)
+	s.syncReactiveStatus()
+}
+
+func (s *pluginDockState) syncReactiveStatus() {
+	if s == nil || s.status == nil {
+		return
+	}
+	s.status.Set(pluginDockStatus{
+		loading: s.loading, refreshing: s.refreshing, hasResponse: s.hasResponse, err: s.err,
+	})
 }
 
 type pluginInstallConsent struct {
@@ -147,6 +194,9 @@ type pluginUIState struct {
 	autoInstall       map[string]*ui.Signal[bool]
 	globalAutoChecks  *ui.Signal[bool]
 	globalAutoInstall *ui.Signal[bool]
+	centerSettings    *ui.Signal[application.PluginCenterSettings]
+	proxyInput        *ui.Signal[string]
+	proxyDirty        *ui.Signal[bool]
 	docks             map[pluginDockKey]*pluginDockState
 	laterVersions     map[string]string
 	suspended         bool
@@ -185,6 +235,9 @@ func newPluginUIState() *pluginUIState {
 		autoInstall:       map[string]*ui.Signal[bool]{},
 		globalAutoChecks:  ui.NewSignal(true),
 		globalAutoInstall: ui.NewSignal(false),
+		centerSettings:    ui.NewSignal(application.PluginCenterSettings{}),
+		proxyInput:        ui.NewSignal(""),
+		proxyDirty:        ui.NewSignal(false),
 		docks:             map[pluginDockKey]*pluginDockState{},
 		laterVersions:     map[string]string{},
 		installDialog:     ui.NewSignal[*pluginInstallConsent](nil),
@@ -208,9 +261,16 @@ func (a *app) bindPluginServices() {
 	if a.services == nil || a.services.Plugins == nil {
 		a.plugins.statuses.Set(nil)
 		a.plugins.toolbar.Set(nil)
+		a.plugins.centerSettings.Set(application.PluginCenterSettings{})
+		a.plugins.proxyInput.Set("")
+		a.plugins.proxyDirty.Set(false)
 		return
 	}
 	service := a.services.Plugins
+	settings := service.PluginCenterSettings()
+	a.plugins.centerSettings.Set(settings)
+	a.plugins.proxyInput.Set(settings.ProxyURL)
+	a.plugins.proxyDirty.Set(false)
 	service.BindUI(a.pluginHostNotify, a.pluginHostOpenURL, a.pluginHostWriteClipboard)
 	a.plugins.unsub = service.SubscribeChanges(func() { a.refreshPluginStatuses() })
 	a.refreshPlugins()
@@ -277,6 +337,7 @@ func (a *app) refreshPluginStatuses() {
 		contributions, contributionErr := service.ToolbarContributions(ctx)
 		updates := service.UpdateStatuses()
 		globalSettings := service.GlobalUpdateSettings()
+		centerSettings := service.PluginCenterSettings()
 		if statusErr == nil {
 			statusErr = contributionErr
 		}
@@ -290,9 +351,22 @@ func (a *app) refreshPluginStatuses() {
 			}
 			a.plugins.globalAutoChecks.Set(globalSettings.AutomaticChecks)
 			a.plugins.globalAutoInstall.Set(globalSettings.AutomaticInstall)
+			a.applyPluginCenterSettings(centerSettings)
 			a.applyPluginStatusSnapshot(statuses, contributions, updates)
 		})
 	}()
+}
+
+func (a *app) applyPluginCenterSettings(settings application.PluginCenterSettings) {
+	if a == nil || a.plugins == nil {
+		return
+	}
+	previous := a.plugins.centerSettings.Peek()
+	a.plugins.centerSettings.Set(settings)
+	if !a.plugins.proxyDirty.Peek() || a.plugins.proxyInput.Peek() == previous.ProxyURL {
+		a.plugins.proxyInput.Set(settings.ProxyURL)
+		a.plugins.proxyDirty.Set(false)
+	}
 }
 
 func (a *app) refreshPluginCatalog() {
@@ -694,7 +768,9 @@ func (a *app) stopPluginDockRefresh(state *pluginDockState) {
 		state.cancelRequest()
 		state.cancelRequest = nil
 	}
+	state.loading = false
 	state.refreshing = false
+	state.syncReactiveStatus()
 }
 
 func (a *app) pluginDockApplyResponse(state *pluginDockState, response pluginapi.UIResponse) {
@@ -709,6 +785,7 @@ func (a *app) pluginDockApplyResponse(state *pluginDockState, response pluginapi
 	state.paused = !a.pluginDockStateVisible(state)
 	state.notBefore = time.Time{}
 	a.prunePluginDockFormControls(state, response.View)
+	state.syncReactiveState()
 	if response.View.RefreshMs > 0 && a.pluginDockStateVisible(state) {
 		a.schedulePluginDockRefresh(state, time.Duration(response.View.RefreshMs)*time.Millisecond)
 	} else {
@@ -799,6 +876,7 @@ func (a *app) refreshPluginDock(state *pluginDockState) {
 			state.cancelRequest = nil
 			if err != nil {
 				state.err = pluginErrorText("PLG-RPC", err)
+				state.syncReactiveStatus()
 				if state.response.View.RefreshMs > 0 {
 					delay := time.Duration(state.response.View.RefreshMs) * time.Millisecond
 					if delay < 2*time.Second {
@@ -806,7 +884,6 @@ func (a *app) refreshPluginDock(state *pluginDockState) {
 					}
 					a.schedulePluginDockRefresh(state, delay)
 				}
-				a.pluginDockChanged()
 				return
 			}
 			a.pluginDockReceiveResponse(state, response)
@@ -818,11 +895,7 @@ func (a *app) pluginSessionForDock(state *pluginDockState) application.PluginSes
 	if state == nil {
 		return application.PluginSession{}
 	}
-	_, key, ok := a.currentPane()
-	if !ok {
-		return application.PluginSession{Key: state.key.sessionKey}
-	}
-	session := a.pluginSessionForPane(key)
+	session := a.pluginSessionForPane(state.key.sessionKey)
 	if state.scope == plugin.ScopeApplication {
 		return application.PluginSession{Key: session.Key, TabKey: session.TabKey, PaneKey: session.PaneKey}
 	}
@@ -834,14 +907,16 @@ func (a *app) pluginSessionForPane(key string) application.PluginSession {
 	session := application.PluginSession{Key: key, TabKey: tabKey, PaneKey: key}
 	if tab, ok := a.tabByKey(tabKey); ok {
 		session.Title = tab.title
+		session.Remote = !tab.local
 	}
 	if host, ok := a.hostByKey(tabKey); ok {
 		session.HostID = host.ID
 		session.HostName = host.Label()
+		if host.ID != "" {
+			session.Remote = true
+		}
 	}
-	if tab, ok := a.tabByKey(tabKey); ok {
-		session.Connected = tab.status == "connected" || a.tabState(key).status == "connected"
-	}
+	session.Connected = a.tabState(key).status == "connected"
 	return session
 }
 

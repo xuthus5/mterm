@@ -5,7 +5,7 @@
     "kubeconfigPath": {
       "type": "string",
       "title": "Kubeconfig path",
-      "description": "Explicit path chosen by the user. The plugin never scans or reads a default kubeconfig in the background.",
+      "description": "Explicit local kubeconfig path used only in a local shell session. SSH sessions read the remote user's kubeconfig through remote kubectl; the plugin never scans the home directory.",
       "placeholder": "/home/user/.kube/config",
       "maxLength": 1024,
       "default": ""
@@ -13,14 +13,14 @@
     "context": {
       "type": "string",
       "title": "Kubernetes context",
-      "description": "Context name from the selected kubeconfig.",
+      "description": "Context name selected for the active SSH session or local kubeconfig.",
       "maxLength": 512,
       "default": ""
     },
     "namespace": {
       "type": "string",
       "title": "Namespace",
-      "description": "A namespace returned by the API server, or __all__ for all namespaces.",
+      "description": "A namespace returned by the active session's cluster, or __all__ for all namespaces.",
       "maxLength": 253,
       "default": ""
     },

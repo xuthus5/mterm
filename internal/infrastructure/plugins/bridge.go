@@ -20,10 +20,13 @@ import (
 // Every mutating operation therefore passes through the same policy, approval,
 // and audit path as an MCP tool call, with plugin provenance recorded.
 type HostBridge struct {
-	ai *application.AIService
+	ai          *application.AIService
+	sessionRead application.SessionReadPort
 }
 
-func NewHostBridge(ai *application.AIService) *HostBridge { return &HostBridge{ai: ai} }
+func NewHostBridge(ai *application.AIService, sessionRead application.SessionReadPort) *HostBridge {
+	return &HostBridge{ai: ai, sessionRead: sessionRead}
+}
 
 type hostOperationSpec struct {
 	Tool       string
@@ -31,17 +34,19 @@ type hostOperationSpec struct {
 }
 
 var hostOperationSpecs = map[string]hostOperationSpec{
-	"hosts.list":    {ai.ToolListHosts, plugin.PermissionHostsRead},
-	"ssh.execute":   {ai.ToolRunRemoteCommand, plugin.PermissionSSHExecute},
-	"sftp.read":     {ai.ToolReadRemoteText, plugin.PermissionSFTPRead},
-	"sftp.write":    {ai.ToolWriteRemoteText, plugin.PermissionSFTPWrite},
-	"tunnels.list":  {ai.ToolListTunnels, plugin.PermissionTunnelsManage},
-	"tunnels.start": {ai.ToolStartTunnel, plugin.PermissionTunnelsManage},
-	"tunnels.stop":  {ai.ToolStopTunnel, plugin.PermissionTunnelsManage},
+	"hosts.list":              {ai.ToolListHosts, plugin.PermissionHostsRead},
+	"ssh.execute":             {ai.ToolRunRemoteCommand, plugin.PermissionSSHExecute},
+	"sftp.read":               {ai.ToolReadRemoteText, plugin.PermissionSFTPRead},
+	"sftp.write":              {ai.ToolWriteRemoteText, plugin.PermissionSFTPWrite},
+	"tunnels.list":            {ai.ToolListTunnels, plugin.PermissionTunnelsManage},
+	"tunnels.start":           {ai.ToolStartTunnel, plugin.PermissionTunnelsManage},
+	"tunnels.stop":            {ai.ToolStopTunnel, plugin.PermissionTunnelsManage},
+	"session.system.snapshot": {"", plugin.PermissionSessionSystemRead},
+	"session.kubectl":         {"", plugin.PermissionSessionK8sRead},
 }
 
 func (b *HostBridge) Invoke(ctx context.Context, caller application.PluginHostCaller, operation string, params json.RawMessage) (any, error) {
-	if b == nil || b.ai == nil {
+	if b == nil {
 		return nil, hostFailure(hostErrUnavailable, "核心操作服务不可用")
 	}
 	spec, ok := hostOperationSpecs[operation]
@@ -50,6 +55,21 @@ func (b *HostBridge) Invoke(ctx context.Context, caller application.PluginHostCa
 	}
 	if !containsString(caller.GrantedPermissions, spec.Permission) {
 		return nil, permissionDenied(spec.Permission)
+	}
+	switch operation {
+	case "session.system.snapshot":
+		if !containsString(caller.GrantedPermissions, plugin.PermissionSessionContext) {
+			return nil, permissionDenied(plugin.PermissionSessionContext)
+		}
+		return b.sessionSystemSnapshot(ctx, params)
+	case "session.kubectl":
+		if !containsString(caller.GrantedPermissions, plugin.PermissionSessionContext) {
+			return nil, permissionDenied(plugin.PermissionSessionContext)
+		}
+		return b.sessionKubectl(ctx, params)
+	}
+	if b.ai == nil {
+		return nil, hostFailure(hostErrUnavailable, "核心操作服务不可用")
 	}
 	args, err := normalizeHostToolArgs(params)
 	if err != nil {
@@ -66,6 +86,94 @@ func (b *HostBridge) Invoke(ctx context.Context, caller application.PluginHostCa
 		return nil, hostErrorFromTool(result)
 	}
 	return result.Data, nil
+}
+
+type hostSessionReadTarget struct {
+	HostID  string `json:"host_id"`
+	PaneKey string `json:"pane_key"`
+}
+
+type hostSessionKubectlParams struct {
+	HostID            string `json:"host_id"`
+	PaneKey           string `json:"pane_key"`
+	Operation         string `json:"operation"`
+	Resource          string `json:"resource,omitempty"`
+	Namespace         string `json:"namespace,omitempty"`
+	Name              string `json:"name,omitempty"`
+	Context           string `json:"context,omitempty"`
+	Container         string `json:"container,omitempty"`
+	RelatedObjectKind string `json:"relatedObjectKind,omitempty"`
+	RelatedObjectName string `json:"relatedObjectName,omitempty"`
+}
+
+func (b *HostBridge) sessionSystemSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {
+	if b == nil || b.sessionRead == nil {
+		return nil, hostFailure(hostErrUnavailable, "远端会话只读服务不可用")
+	}
+	var target hostSessionReadTarget
+	if err := json.Unmarshal(raw, &target); err != nil || strings.TrimSpace(target.HostID) == "" || strings.TrimSpace(target.PaneKey) == "" {
+		return nil, hostFailure(hostErrInvalidParams, "远端会话目标无效")
+	}
+	result, err := b.sessionRead.SystemSnapshot(ctx, target.HostID, target.PaneKey)
+	if err != nil {
+		return nil, hostErrorFromSessionRead(err)
+	}
+	return result, nil
+}
+
+func (b *HostBridge) sessionKubectl(ctx context.Context, raw json.RawMessage) (any, error) {
+	if b == nil || b.sessionRead == nil {
+		return nil, hostFailure(hostErrUnavailable, "远端会话只读服务不可用")
+	}
+	var params hostSessionKubectlParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.HostID) == "" || strings.TrimSpace(params.PaneKey) == "" {
+		return nil, hostFailure(hostErrInvalidParams, "远端 Kubernetes 查询目标无效")
+	}
+	result, err := b.sessionRead.Kubectl(ctx, params.HostID, params.PaneKey, pluginapi.SessionKubectlRequest{
+		Operation: params.Operation, Resource: params.Resource, Namespace: params.Namespace,
+		Name: params.Name, Context: params.Context, Container: params.Container,
+		RelatedObjectKind: params.RelatedObjectKind, RelatedObjectName: params.RelatedObjectName,
+	})
+	if err != nil {
+		return nil, hostErrorFromSessionRead(err)
+	}
+	return result, nil
+}
+
+func hostErrorFromSessionRead(err error) error {
+	if err == nil {
+		return nil
+	}
+	var readErr *application.SessionReadError
+	if errors.As(err, &readErr) {
+		message := security.Redact(boundedText(readErr.Message, 512))
+		reason := boundedText(readErr.Reason, 64)
+		code := hostErrInternal
+		switch readErr.Reason {
+		case application.SessionReadReasonSessionUnavailable, application.SessionReadReasonSessionDisconnected,
+			application.SessionReadReasonSessionMismatch, application.SessionReadReasonRemoteUnsupported,
+			application.SessionReadReasonRemoteReadFailed, application.SessionReadReasonRemoteTimeout,
+			application.SessionReadReasonKubectlMissing, application.SessionReadReasonKubectlUnreachable,
+			application.SessionReadReasonKubectlTimeout:
+			code = hostErrUnavailable
+		case application.SessionReadReasonKubectlForbidden, application.SessionReadReasonKubectlUnauthorized:
+			code = hostErrDenied
+		case application.SessionReadReasonKubectlContext, application.SessionReadReasonKubectlNotFound:
+			code = hostErrNotFound
+		case application.SessionReadReasonInvalidRequest:
+			code = hostErrInvalid
+		default:
+			code = hostErrInternal
+		}
+		return hostFailureReason(code, reason, message)
+	}
+	if errors.Is(err, context.Canceled) {
+		return hostFailure(hostErrCancelled, "远端只读查询已取消")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return hostFailureReason(hostErrUnavailable, application.SessionReadReasonRemoteTimeout, "远端只读查询超时")
+	}
+	return hostFailure(hostErrInternal, security.Redact(boundedText(err.Error(), 512)))
 }
 
 func hostErrorFromTool(result ai.ToolResult) error {

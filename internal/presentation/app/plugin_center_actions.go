@@ -142,6 +142,44 @@ func (a *app) setGlobalPluginUpdateSettings(checks, install bool) {
 	}()
 }
 
+func (a *app) savePluginProxy(raw string) {
+	if a == nil || a.plugins == nil || a.services == nil || a.services.Plugins == nil || a.plugins.busy.Peek() != "" {
+		return
+	}
+	normalized, err := plugin.NormalizeProxyURL(raw)
+	if err != nil {
+		a.setPluginError(uiPluginProxyInvalid + err.Error())
+		return
+	}
+	a.plugins.busy.Set(uiPluginProxySaving)
+	a.plugins.err.Set("")
+	service := a.services.Plugins
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var saved application.PluginCenterSettings
+		err := service.SetPluginCenterSettings(ctx, application.PluginCenterSettings{ProxyURL: normalized})
+		if err == nil {
+			saved = service.PluginCenterSettings()
+		}
+		a.onMain(func() {
+			a.plugins.busy.Set("")
+			if err != nil {
+				a.setPluginError(uiPluginProxySaveFailed + err.Error())
+				return
+			}
+			a.plugins.centerSettings.Set(saved)
+			a.plugins.proxyInput.Set(saved.ProxyURL)
+			a.plugins.proxyDirty.Set(false)
+			if saved.ProxyURL == "" {
+				a.setPluginNotice(uiPluginProxyCleared)
+			} else {
+				a.setPluginNotice(uiPluginProxySaved)
+			}
+		})
+	}()
+}
+
 func (a *app) checkPluginUpdate(id string) {
 	a.plugins.busy.Set(uiPluginActionRunning)
 	a.plugins.err.Set("")

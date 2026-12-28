@@ -10,20 +10,25 @@ import (
 )
 
 type viewSnapshot struct {
-	revision  int64
-	cfg       cluster.Config
-	active    string
-	paused    bool
-	data      cluster.ViewData
-	hasData   bool
-	detail    *detailTarget
-	detailVal *cluster.ResourceDetail
-	detailErr *cluster.ErrorInfo
-	podLogs   string
-	podLoaded bool
-	podErr    *cluster.ErrorInfo
-	globalErr *cluster.ErrorInfo
-	targets   map[string]detailTarget
+	revision          int64
+	cfg               cluster.Config
+	remote            bool
+	permissionMissing bool
+	permissionDenied  bool
+	targetLabel       string
+	connected         bool
+	active            string
+	paused            bool
+	data              cluster.ViewData
+	hasData           bool
+	detail            *detailTarget
+	detailVal         *cluster.ResourceDetail
+	detailErr         *cluster.ErrorInfo
+	podLogs           string
+	podLoaded         bool
+	podErr            *cluster.ErrorInfo
+	globalErr         *cluster.ErrorInfo
+	targets           map[string]detailTarget
 }
 
 var kindButtons = []struct {
@@ -46,26 +51,56 @@ var kindButtons = []struct {
 func buildView(snapshot viewSnapshot) pluginapi.View {
 	page := pluginapi.View{Type: "page", ID: "kubernetes"}
 	statusTone, statusText := "success", "Ready"
+	permissionRequired := snapshot.remote && (snapshot.permissionMissing || snapshot.permissionDenied)
 	if snapshot.paused {
 		statusTone, statusText = "warning", "Paused"
-	} else if snapshot.globalErr != nil || snapshot.cfg.KubeconfigPath == "" {
+	} else if permissionRequired {
+		statusTone, statusText = "warning", "Permission required"
+	} else if snapshot.remote && !snapshot.connected {
+		statusTone, statusText = "danger", "Disconnected"
+	} else if snapshot.globalErr != nil {
+		statusTone, statusText = "danger", "Unavailable"
+	} else if !snapshot.remote && snapshot.cfg.KubeconfigPath == "" {
 		statusTone, statusText = "warning", "Setup required"
 	}
 	toggleLabel := "Pause"
 	if snapshot.paused {
 		toggleLabel = "Resume"
 	}
+	reloadLabel, reloadAction := "Reload kubeconfig", "reload-kubeconfig"
+	if snapshot.remote {
+		reloadLabel = "Reload contexts"
+	}
+	reloadDisabled := !snapshot.remote && snapshot.cfg.KubeconfigPath == ""
+	if snapshot.remote {
+		reloadDisabled = !snapshot.connected
+	}
+	refreshDisabled := snapshot.paused || (!snapshot.remote && snapshot.cfg.KubeconfigPath == "") || (snapshot.remote && !snapshot.connected)
 	page.Children = append(page.Children, pluginapi.View{Type: "toolbar", Children: []pluginapi.View{
 		{Type: "badge", Text: statusText, Tone: statusTone},
 		{Type: "button", ID: "toggle-pause", Label: toggleLabel, ActionID: "toggle-pause", Tone: "secondary"},
-		{Type: "button", ID: "refresh", Label: "Refresh", ActionID: "refresh", Tone: "primary", Disabled: snapshot.paused || snapshot.cfg.KubeconfigPath == ""},
-		{Type: "button", ID: "reload", Label: "Reload kubeconfig", ActionID: "reload-kubeconfig", Tone: "secondary", Disabled: snapshot.cfg.KubeconfigPath == ""},
+		{Type: "button", ID: "refresh", Label: "Refresh", ActionID: "refresh", Tone: "primary", Disabled: refreshDisabled},
+		{Type: "button", ID: "reload", Label: reloadLabel, ActionID: reloadAction, Tone: "secondary", Disabled: reloadDisabled},
 	}})
-	if snapshot.globalErr != nil {
+	if permissionRequired {
+		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "warning", Text: "Grant Session Context and Remote Kubernetes Read permissions to inspect the SSH session; local kubeconfig is not substituted."})
+	} else if snapshot.remote && !snapshot.connected {
+		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "danger", Text: "Remote SSH session is disconnected; local kubeconfig is not used."})
+	} else if snapshot.globalErr != nil {
 		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "danger", Text: clipText(snapshot.globalErr.Message, 240)})
 	}
-	if strings.TrimSpace(snapshot.cfg.KubeconfigPath) == "" || snapshot.globalErr != nil && snapshot.globalErr.Kind == "kubeconfig" {
+	if snapshot.remote {
+		target := "Remote SSH"
+		if snapshot.targetLabel != "" {
+			target += " · " + snapshot.targetLabel
+		}
+		page.Children = append(page.Children, pluginapi.View{Type: "text", Label: "Target", Text: clipText(target, 200)})
+	}
+	if !snapshot.remote && (strings.TrimSpace(snapshot.cfg.KubeconfigPath) == "" || snapshot.globalErr != nil && snapshot.globalErr.Kind == "kubeconfig") {
 		page.Children = append(page.Children, setupView(snapshot)...)
+		return page
+	}
+	if snapshot.remote && (permissionRequired || !snapshot.connected) {
 		return page
 	}
 	page.Children = append(page.Children, selectionView(snapshot)...)
@@ -109,8 +144,12 @@ func selectionView(snapshot viewSnapshot) []pluginapi.View {
 		{Type: "select", ID: "context", Label: "Context", Value: snapshot.cfg.Context, Options: contextOptions},
 		{Type: "select", ID: "namespace", Label: "Namespace", Value: selectedNamespace, Options: namespaceOptions},
 		{Type: "button", ID: "apply-selection", Label: "Apply selection", ActionID: "apply-selection", Tone: "primary"},
-		{Type: "text_input", ID: "kubeconfigPath", Label: "Kubeconfig path", Value: snapshot.cfg.KubeconfigPath},
-		{Type: "button", ID: "connect", Label: "Connect", ActionID: "connect-kubeconfig", Tone: "secondary"},
+	}
+	if !snapshot.remote {
+		children = append(children,
+			pluginapi.View{Type: "text_input", ID: "kubeconfigPath", Label: "Kubeconfig path", Value: snapshot.cfg.KubeconfigPath},
+			pluginapi.View{Type: "button", ID: "connect", Label: "Connect", ActionID: "connect-kubeconfig", Tone: "secondary"},
+		)
 	}
 	out := []pluginapi.View{{Type: "card", Children: []pluginapi.View{{Type: "form", ID: "cluster-selection", Children: children}}}}
 	if snapshot.data.NamespaceError != nil {

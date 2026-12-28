@@ -124,11 +124,12 @@ func (m *Manager) checkUpdateLocked(ctx context.Context, id string) (application
 }
 
 // bundledUpdateCandidate offers a newer official package shipped with the
-// application as an update candidate only when it is already signature-valid,
-// targets the current platform, does not expand permissions or background
-// behavior, and is explicitly newer than the installed version. A lower
-// bundled version is never considered, so an application upgrade cannot
-// downgrade a user-updated plugin.
+// application as an update candidate when it is already signature-valid,
+// targets the current platform, keeps lazy activation, and is explicitly newer
+// than the installed version. Permission expansion is surfaced by prepareUpdate
+// and requires explicit confirmation before installation. A lower bundled
+// version is never considered, so an application upgrade cannot downgrade a
+// user-updated plugin.
 func (m *Manager) bundledUpdateCandidate(item plugin.Installation) (plugin.UpdateCandidate, bool) {
 	m.mu.RLock()
 	bundle, ok := m.bundled[item.ID]
@@ -149,8 +150,7 @@ func (m *Manager) bundledUpdateCandidate(item plugin.Installation) (plugin.Updat
 	if manifest.APIVersion != plugin.APIVersion {
 		return plugin.UpdateCandidate{}, false
 	}
-	permissions, err := plugin.NormalizePermissions(manifest.Permissions)
-	if err != nil || len(plugin.PermissionAdded(item.Permissions, permissions)) > 0 {
+	if _, err := plugin.NormalizePermissions(manifest.Permissions); err != nil {
 		return plugin.UpdateCandidate{}, false
 	}
 	if item.Manifest.Runtime.Activation != plugin.ActivationBackground && manifest.Runtime.Activation == plugin.ActivationBackground {

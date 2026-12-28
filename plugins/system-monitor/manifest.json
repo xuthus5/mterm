@@ -3,8 +3,8 @@
   "apiVersion": "mterm.plugin/v1",
   "id": "io.github.xuthus5.mterm.plugins.system-monitor",
   "name": "System Monitor",
-  "version": "0.1.0",
-  "description": "Inspect local CPU, memory, swap, uptime, disks, network and top processes without shell commands or telemetry.",
+  "version": "0.2.0",
+  "description": "Inspect CPU, memory, swap, uptime, disks, network and top processes for the current SSH session through mterm's read-only remote probe; local shell sessions use local metrics.",
   "publisher": "mterm",
   "license": "MIT",
   "homepage": "https://github.com/xuthus5/mterm",
@@ -15,7 +15,7 @@
     "activation": "lazy",
     "healthTimeoutMs": 3000
   },
-  "permissions": ["system:read"],
+  "permissions": ["session:context", "session:system-read", "system:read"],
   "entries": [
     {
       "id": "system-monitor",
@@ -23,7 +23,7 @@
       "label": "System Monitor",
       "icon": "assets/system-monitor.svg",
       "surface": "session.dock",
-      "scope": "application",
+      "scope": "current-session",
       "priority": 100
     }
   ],

@@ -4,6 +4,8 @@ package main
 import (
 	"os"
 
+	pluginapi "mterm/pkg/pluginapi/v1"
+
 	"mterm/plugins/system-monitor/internal/collector"
 	pluginimpl "mterm/plugins/system-monitor/internal/plugin"
 )
@@ -13,7 +15,9 @@ func main() {
 }
 
 func run() int {
-	service := pluginimpl.NewService(collector.NewGopsutilCollector())
+	host := pluginapi.NewHostClient(os.Stdout)
+	defer host.Close(nil)
+	service := pluginimpl.NewServiceWithRemote(collector.NewGopsutilCollector(), pluginimpl.NewHostRemoteSampler(host))
 	defer service.Close()
-	return serveRPC(service, os.Stdin, os.Stdout)
+	return serveRPCWithHost(service, os.Stdin, host)
 }

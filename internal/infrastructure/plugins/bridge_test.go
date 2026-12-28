@@ -44,7 +44,7 @@ func newBridgeFixture(t *testing.T) (*application.Services, *HostBridge) {
 		services.AI.Close()
 		services.History.Close()
 	})
-	return services, NewHostBridge(services.AI)
+	return services, NewHostBridge(services.AI, services.SessionRead)
 }
 
 func bridgeCaller(id string, permissions ...string) application.PluginHostCaller {

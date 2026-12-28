@@ -66,26 +66,96 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 	return cfg.Normalize(), nil
 }
 
+type RemoteSampler interface {
+	Snapshot(ctx context.Context, sessionKey string) (pluginapi.SessionSystemSnapshot, error)
+}
+
+type serviceTarget struct {
+	key               string
+	remote            bool
+	permissionMissing bool
+	sessionKey        string
+	hostName          string
+	connected         bool
+}
+
+type sessionState struct {
+	target           serviceTarget
+	snapshot         collector.Snapshot
+	hasSample        bool
+	paused           bool
+	sampling         bool
+	filter           string
+	sortBy           string
+	history          History
+	lastError        string
+	lastSample       time.Time
+	cpuDiff          *collector.Difference
+	netDiff          *collector.Difference
+	permissionDenied bool
+}
+
 type Service struct {
 	mu sync.Mutex
 
-	collector  collector.Collector
-	cfg        Config
-	snapshot   collector.Snapshot
-	hasSample  bool
-	paused     bool
-	sampling   bool
-	filter     string
-	sortBy     string
-	history    History
-	revision   int64
-	lastError  string
-	lastSample time.Time
-	now        func() time.Time
+	collector collector.Collector
+	remote    RemoteSampler
+	cfg       Config
+	states    map[string]*sessionState
+	revision  int64
+	now       func() time.Time
+	closed    bool
 }
 
 func NewService(c collector.Collector) *Service {
-	return &Service{collector: c, cfg: DefaultConfig(), sortBy: defaultSort, now: time.Now}
+	return NewServiceWithRemote(c, nil)
+}
+
+func NewServiceWithRemote(c collector.Collector, remote RemoteSampler) *Service {
+	return &Service{collector: c, remote: remote, cfg: DefaultConfig(), states: map[string]*sessionState{}, now: time.Now}
+}
+
+func targetForSession(session *pluginapi.SessionInfo) serviceTarget {
+	if session == nil || strings.TrimSpace(session.Key) == "" {
+		return serviceTarget{key: "local"}
+	}
+	key := strings.TrimSpace(session.Key)
+	if session.Remote {
+		hostID := strings.TrimSpace(session.HostID)
+		if hostID == "" {
+			return serviceTarget{
+				key: "remote-permission:" + key, remote: true, permissionMissing: true, sessionKey: key,
+			}
+		}
+		return serviceTarget{
+			key: "remote:" + key + ":" + hostID, remote: true, sessionKey: key,
+			hostName: cleanText(session.HostName, 128), connected: session.Connected,
+		}
+	}
+	return serviceTarget{key: "local:" + key, connected: session.Connected}
+}
+
+func (s *Service) stateFor(session *pluginapi.SessionInfo) *sessionState {
+	if s == nil {
+		return nil
+	}
+	target := targetForSession(session)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.states == nil {
+		s.states = map[string]*sessionState{}
+	}
+	state := s.states[target.key]
+	if state == nil {
+		state = &sessionState{target: target, sortBy: defaultSort, cpuDiff: &collector.Difference{}, netDiff: &collector.Difference{}}
+		s.states[target.key] = state
+	} else if state.target.remote == target.remote {
+		state.target.hostName = target.hostName
+		state.target.connected = target.connected
+		state.target.sessionKey = target.sessionKey
+		state.target.permissionMissing = target.permissionMissing
+	}
+	return state
 }
 
 func (s *Service) Configure(raw json.RawMessage) error {
@@ -100,37 +170,83 @@ func (s *Service) Configure(raw json.RawMessage) error {
 }
 
 func (s *Service) Close() error {
-	if s == nil || s.collector == nil {
+	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	s.history.Reset()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	for _, state := range s.states {
+		state.history.Reset()
+		if state.cpuDiff != nil {
+			state.cpuDiff.Reset()
+		}
+		if state.netDiff != nil {
+			state.netDiff.Reset()
+		}
+	}
 	s.mu.Unlock()
+	if s.collector == nil {
+		return nil
+	}
 	return s.collector.Close()
 }
 
-func (s *Service) sample(ctx context.Context) {
-	if s == nil || s.collector == nil {
+func (s *Service) sample(ctx context.Context, state *sessionState) {
+	if s == nil || state == nil {
 		return
 	}
 	s.mu.Lock()
-	if s.sampling {
+	if s.closed || state.sampling {
 		s.mu.Unlock()
 		return
 	}
-	s.sampling = true
+	state.sampling = true
+	remote := s.remote
+	localCollector := s.collector
+	target := state.target
 	s.mu.Unlock()
 
-	snap, err := s.collector.Snapshot(ctx)
+	var (
+		snap collector.Snapshot
+		err  error
+	)
+	switch {
+	case target.remote && target.permissionMissing:
+		err = fmt.Errorf("remote session access requires Session Context and Remote System Metrics permissions")
+	case target.remote && !target.connected:
+		err = fmt.Errorf("SSH session is disconnected")
+	case target.remote && remote == nil:
+		err = fmt.Errorf("remote session sampling is unavailable")
+	case target.remote:
+		var remoteSnap pluginapi.SessionSystemSnapshot
+		remoteSnap, err = remote.Snapshot(ctx, target.sessionKey)
+		if err == nil {
+			s.mu.Lock()
+			snap = snapshotFromRemote(remoteSnap, state, s.now().UTC())
+			s.mu.Unlock()
+		}
+	case localCollector == nil:
+		err = fmt.Errorf("local collector unavailable")
+	default:
+		snap, err = localCollector.Snapshot(ctx)
+	}
 
 	s.mu.Lock()
-	s.sampling = false
+	state.sampling = false
 	if err != nil {
 		if ctx.Err() != nil {
 			s.mu.Unlock()
 			return
 		}
-		s.lastError = "N/A"
+		state.permissionDenied = target.remote && isRemotePermissionDenied(err)
+		state.lastError = cleanText(err.Error(), 240)
+		if state.lastError == "" {
+			state.lastError = "N/A"
+		}
 		s.revision++
 		s.mu.Unlock()
 		return
@@ -139,16 +255,17 @@ func (s *Service) sample(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
-	s.snapshot = snap
-	s.hasSample = true
-	s.lastSample = s.now().UTC()
-	s.lastError = ""
+	state.snapshot = snap
+	state.hasSample = true
+	state.lastSample = s.now().UTC()
+	state.lastError = ""
+	state.permissionDenied = false
 	if !snap.CPU.Collecting && snap.CPU.Unavailable == "" {
-		s.history.CPU = appendBounded(s.history.CPU, clampPercent(snap.CPU.TotalPercent))
+		state.history.CPU = appendBounded(state.history.CPU, clampPercent(snap.CPU.TotalPercent))
 	}
 	if snap.Memory.Unavailable == "" && snap.Memory.TotalBytes > 0 {
 		pct := clampPercent(float64(snap.Memory.UsedBytes) / float64(snap.Memory.TotalBytes) * 100)
-		s.history.Memory = appendBounded(s.history.Memory, pct)
+		state.history.Memory = appendBounded(state.history.Memory, pct)
 	}
 	var rxRate, txRate float64
 	for _, item := range snap.Networks {
@@ -158,10 +275,105 @@ func (s *Service) sample(ctx context.Context) {
 		}
 	}
 	if len(snap.Networks) > 0 && snap.NetworkUnavailable == "" {
-		s.history.NetRX = appendBounded(s.history.NetRX, rxRate)
-		s.history.NetTX = appendBounded(s.history.NetTX, txRate)
+		state.history.NetRX = appendBounded(state.history.NetRX, rxRate)
+		state.history.NetTX = appendBounded(state.history.NetTX, txRate)
 	}
 	s.mu.Unlock()
+}
+
+func snapshotFromRemote(remote pluginapi.SessionSystemSnapshot, state *sessionState, now time.Time) collector.Snapshot {
+	snap := collector.Snapshot{
+		CollectedAt: now, Hostname: cleanText(remote.Hostname, 80), OS: cleanText(remote.OS, 32),
+		Platform: cleanText(remote.Platform, 120), UptimeSeconds: remote.UptimeSeconds,
+		LoadAvg: append([]float64(nil), remote.LoadAvg...),
+	}
+	if remote.CPU.LogicalCores > 0 || len(remote.CPU.Cores) > 0 {
+		cores := remote.CPU.Cores
+		if len(cores) == 0 {
+			cores = []pluginapi.SessionCPUTime{remote.CPU.Total}
+		}
+		cpuTimes := make([]collector.CPUTime, 0, len(cores))
+		for _, item := range cores {
+			cpuTimes = append(cpuTimes, collector.CPUTime{
+				User: item.User, System: item.System, Nice: item.Nice, Idle: item.Idle,
+				Iowait: item.IOWait, Irq: item.IRQ, Softirq: item.SoftIRQ, Steal: item.Steal,
+			})
+		}
+		if state.cpuDiff == nil {
+			state.cpuDiff = &collector.Difference{}
+		}
+		cpuResult := state.cpuDiff.Apply(now, cpuTimes, nil)
+		logical := remote.CPU.LogicalCores
+		if logical <= 0 {
+			logical = len(cores)
+		}
+		snap.CPU = collector.CPUStats{
+			Collecting: cpuResult.Collecting, TotalPercent: cpuResult.TotalPercent,
+			PerCore: cpuResult.PerCore, LogicalCores: logical,
+		}
+	} else {
+		snap.CPU = collector.CPUStats{Unavailable: "N/A"}
+	}
+	if remote.Memory.TotalBytes > 0 {
+		used := uint64(0)
+		if remote.Memory.TotalBytes > remote.Memory.AvailableBytes {
+			used = remote.Memory.TotalBytes - remote.Memory.AvailableBytes
+		}
+		swapUsed := uint64(0)
+		if remote.Memory.SwapTotalBytes > remote.Memory.SwapFreeBytes {
+			swapUsed = remote.Memory.SwapTotalBytes - remote.Memory.SwapFreeBytes
+		}
+		snap.Memory = collector.MemoryStats{
+			TotalBytes: remote.Memory.TotalBytes, UsedBytes: used, AvailableBytes: remote.Memory.AvailableBytes,
+			SwapTotalBytes: remote.Memory.SwapTotalBytes, SwapUsedBytes: swapUsed,
+		}
+	} else {
+		snap.Memory = collector.MemoryStats{Unavailable: "N/A"}
+	}
+	if remote.DisksUnavailable || len(remote.Disks) == 0 {
+		snap.DisksUnavailable = "N/A"
+	} else {
+		for _, disk := range remote.Disks {
+			item := collector.DiskStats{
+				Mountpoint: cleanText(disk.Mountpoint, 120), TotalBytes: disk.TotalBytes,
+				UsedBytes: disk.UsedBytes, FreeBytes: disk.AvailableBytes,
+			}
+			if item.TotalBytes > 0 {
+				item.UsedPercent = clampPercent(float64(item.UsedBytes) / float64(item.TotalBytes) * 100)
+			}
+			snap.Disks = append(snap.Disks, item)
+		}
+	}
+	if remote.NetworksUnavailable || len(remote.Networks) == 0 {
+		snap.NetworkUnavailable = "N/A"
+	} else {
+		samples := make([]collector.NetSample, 0, len(remote.Networks))
+		for _, item := range remote.Networks {
+			samples = append(samples, collector.NetSample{
+				Name: cleanText(item.Name, 80), BytesSent: item.BytesSent, BytesRecv: item.BytesRecv,
+				ErrorsIn: item.ErrorsIn, ErrorsOut: item.ErrorsOut, DropIn: item.DropIn, DropOut: item.DropOut,
+			})
+		}
+		if state.netDiff == nil {
+			state.netDiff = &collector.Difference{}
+		}
+		netResult := state.netDiff.Apply(now, nil, samples)
+		for _, sample := range samples {
+			snap.Networks = append(snap.Networks, netResult.Network[sample.Name])
+		}
+	}
+	if remote.ProcessesUnavailable || len(remote.Processes) == 0 {
+		snap.ProcessesUnavailable = "N/A"
+	} else {
+		for _, item := range remote.Processes {
+			snap.Processes = append(snap.Processes, collector.ProcessStats{
+				PID: item.PID, Name: cleanText(item.Name, 80), User: cleanText(item.User, 64),
+				Status: cleanText(item.Status, 16), CPUPercent: clampPercent(item.CPUPercent),
+				MemoryPercent: clampPercent(item.MemoryPercent), ResidentBytes: item.ResidentBytes,
+			})
+		}
+	}
+	return snap
 }
 
 // HandleUI is the complete declarative UI handler. It never starts timers or
@@ -171,23 +383,29 @@ func (s *Service) HandleUI(ctx context.Context, req pluginapi.UIRequest) (plugin
 	if s == nil {
 		return pluginapi.UIResponse{}, fmt.Errorf("system monitor service unavailable")
 	}
+	state := s.stateFor(req.Session)
+	if state == nil {
+		return pluginapi.UIResponse{}, fmt.Errorf("system monitor service unavailable")
+	}
 	switch req.Action {
 	case "config":
 		if err := s.Configure(req.Value); err != nil {
 			return pluginapi.UIResponse{}, err
 		}
-		s.mu.Lock()
-		paused := s.paused
-		s.mu.Unlock()
-		if !paused {
-			s.sample(ctx)
+		if req.Session != nil {
+			s.mu.Lock()
+			paused := state.paused
+			s.mu.Unlock()
+			if !paused {
+				s.sample(ctx, state)
+			}
 		}
 	case "open":
 		s.mu.Lock()
-		paused := s.paused
+		paused := state.paused
 		s.mu.Unlock()
 		if !paused {
-			s.sample(ctx)
+			s.sample(ctx, state)
 		}
 	case "event":
 		var event pluginapi.UIEvent
@@ -197,19 +415,19 @@ func (s *Service) HandleUI(ctx context.Context, req pluginapi.UIRequest) (plugin
 		switch event.Kind {
 		case "refresh":
 			s.mu.Lock()
-			paused := s.paused
+			paused := state.paused
 			s.mu.Unlock()
 			if !paused {
-				s.sample(ctx)
+				s.sample(ctx, state)
 			}
 		case "action":
-			s.handleAction(ctx, event)
+			s.handleAction(ctx, state, event)
 		}
 	}
-	return s.view(), nil
+	return s.view(state), nil
 }
 
-func (s *Service) handleAction(ctx context.Context, event pluginapi.UIEvent) {
+func (s *Service) handleAction(ctx context.Context, state *sessionState, event pluginapi.UIEvent) {
 	action := event.Action
 	if action == "" {
 		var payload struct {
@@ -221,41 +439,41 @@ func (s *Service) handleAction(ctx context.Context, event pluginapi.UIEvent) {
 	switch action {
 	case "toggle-pause":
 		s.mu.Lock()
-		s.paused = !s.paused
-		paused := s.paused
+		state.paused = !state.paused
+		paused := state.paused
 		s.mu.Unlock()
 		if !paused {
-			s.sample(ctx)
+			s.sample(ctx, state)
 		}
 	case "refresh":
 		s.mu.Lock()
-		paused := s.paused
+		paused := state.paused
 		s.mu.Unlock()
 		if !paused {
-			s.sample(ctx)
+			s.sample(ctx, state)
 		}
 	case "apply-settings", "apply-filter", "sort-cpu", "sort-memory", "interval-1", "interval-2", "interval-5", "interval-10":
-		s.applySettingsEvent(action, event.Value)
+		s.applySettingsEvent(state, action, event.Value)
 		s.mu.Lock()
-		hasSample := s.hasSample
-		paused := s.paused
+		hasSample := state.hasSample
+		paused := state.paused
 		s.mu.Unlock()
 		if !hasSample && !paused {
-			s.sample(ctx)
+			s.sample(ctx, state)
 		}
 	}
 }
 
-func (s *Service) applySettingsEvent(action string, value json.RawMessage) {
+func (s *Service) applySettingsEvent(state *sessionState, action string, value json.RawMessage) {
 	switch action {
 	case "sort-cpu":
 		s.mu.Lock()
-		s.sortBy = "cpu"
+		state.sortBy = "cpu"
 		s.mu.Unlock()
 		return
 	case "sort-memory":
 		s.mu.Lock()
-		s.sortBy = "memory"
+		state.sortBy = "memory"
 		s.mu.Unlock()
 		return
 	case "interval-1", "interval-2", "interval-5", "interval-10":
@@ -276,14 +494,14 @@ func (s *Service) applySettingsEvent(action string, value json.RawMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if raw, ok := payload.Values["filter"]; ok {
-		s.filter = cleanText(fmt.Sprint(raw), 80)
+		state.filter = cleanText(fmt.Sprint(raw), 80)
 	}
 	if raw, ok := payload.Values["sort"]; ok {
 		value := strings.ToLower(strings.TrimSpace(fmt.Sprint(raw)))
 		if value == "memory" {
-			s.sortBy = "memory"
+			state.sortBy = "memory"
 		} else {
-			s.sortBy = "cpu"
+			state.sortBy = "cpu"
 		}
 	}
 	if raw, ok := payload.Values["interval"]; ok {
@@ -294,83 +512,104 @@ func (s *Service) applySettingsEvent(action string, value json.RawMessage) {
 	}
 }
 
-func (s *Service) view() pluginapi.UIResponse {
+func (s *Service) view(state *sessionState) pluginapi.UIResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.revision++
 	typ := viewTypography{}
-	view := s.buildViewLocked(typ)
+	view := s.buildViewLocked(state, typ)
 	refreshMs := 0
-	if !s.paused {
+	if !state.paused && !s.closed && !(state.target.remote && (!state.target.connected || state.target.permissionMissing || state.permissionDenied)) {
 		refreshMs = s.cfg.IntervalSeconds * 1000
 	}
 	view.RefreshMs = refreshMs
 	return pluginapi.UIResponse{Revision: s.revision, Title: "System Monitor", View: view}
 }
 
-func (s *Service) buildViewLocked(typ viewTypography) pluginapi.View {
+func (s *Service) buildViewLocked(state *sessionState, typ viewTypography) pluginapi.View {
 	page := pluginapi.View{Type: "page", ID: "system-monitor"}
 	statusTone, statusText := "success", "Live"
-	if s.paused {
+	permissionRequired := state.target.remote && (state.target.permissionMissing || state.permissionDenied)
+	if state.paused {
 		statusTone, statusText = "warning", "Paused"
-	} else if s.lastError != "" {
+	} else if permissionRequired {
+		statusTone, statusText = "warning", "Permission required"
+	} else if state.target.remote && !state.target.connected {
+		statusTone, statusText = "danger", "Disconnected"
+	} else if state.lastError != "" {
 		statusTone, statusText = "danger", "Unavailable"
 	}
 	toggleLabel := "Pause"
-	if s.paused {
+	if state.paused {
 		toggleLabel = "Resume"
 	}
 	page.Children = append(page.Children, pluginapi.View{Type: "toolbar", Children: []pluginapi.View{
 		{Type: "badge", Text: statusText, Tone: statusTone},
 		{Type: "button", ID: "toggle-pause", Label: toggleLabel, ActionID: "toggle-pause", Tone: "secondary"},
-		{Type: "button", ID: "refresh", Label: "Refresh", ActionID: "refresh", Tone: "primary", Disabled: s.paused},
+		{Type: "button", ID: "refresh", Label: "Refresh", ActionID: "refresh", Tone: "primary", Disabled: state.paused},
 	}})
-	if s.lastError != "" {
-		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "danger", Text: "Metrics temporarily unavailable; last snapshot retained."})
+	if permissionRequired {
+		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "warning", Text: "Grant Session Context and Remote System Metrics permissions to inspect the SSH session; local metrics are not substituted."})
+	} else if state.target.remote && !state.target.connected {
+		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "danger", Text: "Remote SSH session is disconnected; no local metrics are shown."})
+	} else if state.lastError != "" {
+		message := "Metrics temporarily unavailable; last snapshot retained."
+		if state.target.remote {
+			message = "Remote metrics unavailable: " + state.lastError
+		}
+		page.Children = append(page.Children, pluginapi.View{Type: "banner", Tone: "danger", Text: message})
 	}
 
 	hostname := "N/A"
 	if s.cfg.HideHostname {
 		hostname = "hidden"
-	} else if s.snapshot.Hostname != "" {
-		hostname = s.snapshot.Hostname
+	} else if state.snapshot.Hostname != "" {
+		hostname = state.snapshot.Hostname
 	}
 	uptime := "N/A"
-	if s.hasSample {
-		uptime = formatDuration(s.snapshot.UptimeSeconds)
+	if state.hasSample {
+		uptime = formatDuration(state.snapshot.UptimeSeconds)
 	}
 	platform := "N/A"
-	if s.hasSample {
-		platform = strings.TrimSpace(s.snapshot.OS + " · " + s.snapshot.Platform)
+	if state.hasSample {
+		platform = strings.TrimSpace(state.snapshot.OS + " · " + state.snapshot.Platform)
 		if platform == "·" {
 			platform = "N/A"
 		}
 	}
+	target := "Local"
+	if state.target.remote {
+		target = "Remote SSH"
+		if state.target.hostName != "" {
+			target += " · " + state.target.hostName
+		}
+	}
 	page.Children = append(page.Children, pluginapi.View{Type: "card", Children: []pluginapi.View{
+		{Type: "text", Label: "Target", Text: target},
 		{Type: "text", Label: "Host", Text: hostname},
 		{Type: "text", Label: "Platform", Text: platform},
 		{Type: "text", Label: "Uptime", Text: uptime},
-		{Type: "text", Label: "Last sample", Text: lastSampleText(s.lastSample, s.hasSample)},
+		{Type: "text", Label: "Last sample", Text: lastSampleText(state.lastSample, state.hasSample)},
 	}})
 
 	page.Children = append(page.Children, pluginapi.View{Type: "row", Children: []pluginapi.View{
-		s.cpuCardLocked(), s.memoryCardLocked(),
+		s.cpuCardLocked(state), s.memoryCardLocked(state),
 	}})
-	page.Children = append(page.Children, s.diskCardLocked(), s.networkCardLocked(), s.processCardLocked())
+	page.Children = append(page.Children, s.diskCardLocked(state), s.networkCardLocked(state), s.processCardLocked(state))
 	return page
 }
 
-func (s *Service) cpuCardLocked() pluginapi.View {
+func (s *Service) cpuCardLocked(state *sessionState) pluginapi.View {
 	card := pluginapi.View{Type: "card", ID: "cpu", Children: []pluginapi.View{{Type: "text", Label: "CPU"}}}
-	if !s.hasSample {
-		if s.lastError != "" {
+	if !state.hasSample {
+		if state.lastError != "" {
 			card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "Total: N/A"})
 			return card
 		}
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "Collecting…"})
 		return card
 	}
-	cpu := s.snapshot.CPU
+	cpu := state.snapshot.CPU
 	if cpu.Unavailable != "" {
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "Total: N/A"})
 		return card
@@ -381,66 +620,70 @@ func (s *Service) cpuCardLocked() pluginapi.View {
 		card.Children = append(card.Children, pluginapi.View{Type: "text",
 			Text: fmt.Sprintf("Total: %s · %d logical cores", formatPercent(cpu.TotalPercent), cpu.LogicalCores)})
 		card.Children = append(card.Children, pluginapi.View{Type: "progress", Label: "CPU utilization",
-			Progress: clampPercent(cpu.TotalPercent), Total: 100, Values: append([]float64(nil), s.history.CPU...)})
+			Progress: clampPercent(cpu.TotalPercent), Total: 100, Values: append([]float64(nil), state.history.CPU...)})
 	}
 	load := "Load: N/A"
-	if len(s.snapshot.LoadAvg) == 3 {
-		load = fmt.Sprintf("Load: %.2f / %.2f / %.2f", s.snapshot.LoadAvg[0], s.snapshot.LoadAvg[1], s.snapshot.LoadAvg[2])
+	if len(state.snapshot.LoadAvg) == 3 {
+		load = fmt.Sprintf("Load: %.2f / %.2f / %.2f", state.snapshot.LoadAvg[0], state.snapshot.LoadAvg[1], state.snapshot.LoadAvg[2])
 	}
 	card.Children = append(card.Children, pluginapi.View{Type: "text", Text: load, Hint: formatPerCore(cpu.PerCore)})
 	return card
 }
 
-func (s *Service) memoryCardLocked() pluginapi.View {
+func (s *Service) memoryCardLocked(state *sessionState) pluginapi.View {
 	card := pluginapi.View{Type: "card", ID: "memory", Children: []pluginapi.View{{Type: "text", Label: "Memory"}}}
-	if !s.hasSample || s.snapshot.Memory.Unavailable != "" || s.snapshot.Memory.TotalBytes == 0 {
+	if !state.hasSample || state.snapshot.Memory.Unavailable != "" || state.snapshot.Memory.TotalBytes == 0 {
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "Used: N/A"})
 	} else {
-		mem := s.snapshot.Memory
+		mem := state.snapshot.Memory
 		pct := clampPercent(float64(mem.UsedBytes) / float64(mem.TotalBytes) * 100)
 		card.Children = append(card.Children, pluginapi.View{Type: "text",
 			Text: fmt.Sprintf("Used %s / %s (%s) · Available %s", formatBytes(mem.UsedBytes), formatBytes(mem.TotalBytes), formatPercent(pct), formatBytes(mem.AvailableBytes))})
-		card.Children = append(card.Children, pluginapi.View{Type: "progress", Label: "Memory usage", Progress: pct, Total: 100, Values: append([]float64(nil), s.history.Memory...)})
+		card.Children = append(card.Children, pluginapi.View{Type: "progress", Label: "Memory usage", Progress: pct, Total: 100, Values: append([]float64(nil), state.history.Memory...)})
 	}
 	swap := "Swap: N/A"
-	if s.hasSample && s.snapshot.Memory.SwapUnavailable == "" && s.snapshot.Memory.SwapTotalBytes > 0 {
-		swapPct := clampPercent(float64(s.snapshot.Memory.SwapUsedBytes) / float64(s.snapshot.Memory.SwapTotalBytes) * 100)
-		swap = fmt.Sprintf("Swap %s / %s (%s)", formatBytes(s.snapshot.Memory.SwapUsedBytes), formatBytes(s.snapshot.Memory.SwapTotalBytes), formatPercent(swapPct))
+	if state.hasSample && state.snapshot.Memory.SwapUnavailable == "" && state.snapshot.Memory.SwapTotalBytes > 0 {
+		swapPct := clampPercent(float64(state.snapshot.Memory.SwapUsedBytes) / float64(state.snapshot.Memory.SwapTotalBytes) * 100)
+		swap = fmt.Sprintf("Swap %s / %s (%s)", formatBytes(state.snapshot.Memory.SwapUsedBytes), formatBytes(state.snapshot.Memory.SwapTotalBytes), formatPercent(swapPct))
 	}
 	card.Children = append(card.Children, pluginapi.View{Type: "text", Text: swap})
 	return card
 }
 
-func (s *Service) diskCardLocked() pluginapi.View {
+func (s *Service) diskCardLocked(state *sessionState) pluginapi.View {
 	card := pluginapi.View{Type: "card", ID: "disks", Children: []pluginapi.View{{Type: "text", Label: "Disks"}}}
-	if !s.hasSample || s.snapshot.DisksUnavailable != "" || len(s.snapshot.Disks) == 0 {
+	if !state.hasSample || state.snapshot.DisksUnavailable != "" || len(state.snapshot.Disks) == 0 {
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "N/A"})
 		return card
 	}
-	limit := min(len(s.snapshot.Disks), 8)
-	for _, disk := range s.snapshot.Disks[:limit] {
+	limit := min(len(state.snapshot.Disks), 8)
+	for _, disk := range state.snapshot.Disks[:limit] {
 		if disk.Unavailable != "" {
 			card.Children = append(card.Children, pluginapi.View{Type: "text", Text: disk.Mountpoint + " · N/A"})
 			continue
 		}
+		label := disk.Mountpoint
+		if disk.FSType != "" {
+			label += " (" + disk.FSType + ")"
+		}
 		card.Children = append(card.Children, pluginapi.View{Type: "text",
-			Text: fmt.Sprintf("%s (%s) · %s / %s (%s)", disk.Mountpoint, disk.FSType, formatBytes(disk.UsedBytes), formatBytes(disk.TotalBytes), formatPercent(disk.UsedPercent))})
+			Text: fmt.Sprintf("%s · %s / %s (%s)", label, formatBytes(disk.UsedBytes), formatBytes(disk.TotalBytes), formatPercent(disk.UsedPercent))})
 		card.Children = append(card.Children, pluginapi.View{Type: "progress", Label: disk.Mountpoint, Progress: clampPercent(disk.UsedPercent), Total: 100})
 	}
-	if len(s.snapshot.Disks) > limit {
-		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: fmt.Sprintf("+%d more mounts", len(s.snapshot.Disks)-limit)})
+	if len(state.snapshot.Disks) > limit {
+		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: fmt.Sprintf("+%d more mounts", len(state.snapshot.Disks)-limit)})
 	}
 	return card
 }
 
-func (s *Service) networkCardLocked() pluginapi.View {
+func (s *Service) networkCardLocked(state *sessionState) pluginapi.View {
 	card := pluginapi.View{Type: "card", ID: "network", Children: []pluginapi.View{{Type: "text", Label: "Network"}}}
-	if !s.hasSample || s.snapshot.NetworkUnavailable != "" || len(s.snapshot.Networks) == 0 {
+	if !state.hasSample || state.snapshot.NetworkUnavailable != "" || len(state.snapshot.Networks) == 0 {
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "N/A"})
 		return card
 	}
-	limit := min(len(s.snapshot.Networks), 8)
-	for _, iface := range s.snapshot.Networks[:limit] {
+	limit := min(len(state.snapshot.Networks), 8)
+	for _, iface := range state.snapshot.Networks[:limit] {
 		rate := "RX/TX Collecting…"
 		if iface.RatesAvailable {
 			rate = fmt.Sprintf("RX %s · TX %s", formatRate(iface.RecvRate), formatRate(iface.SendRate))
@@ -452,26 +695,26 @@ func (s *Service) networkCardLocked() pluginapi.View {
 		}
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: text, Hint: hint})
 	}
-	if len(s.snapshot.Networks) > limit {
-		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: fmt.Sprintf("+%d more interfaces", len(s.snapshot.Networks)-limit)})
+	if len(state.snapshot.Networks) > limit {
+		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: fmt.Sprintf("+%d more interfaces", len(state.snapshot.Networks)-limit)})
 	}
 	return card
 }
 
-func (s *Service) processCardLocked() pluginapi.View {
+func (s *Service) processCardLocked(state *sessionState) pluginapi.View {
 	card := pluginapi.View{Type: "card", ID: "processes", Children: []pluginapi.View{{Type: "text", Label: "Processes"}}}
-	if !s.hasSample || s.snapshot.ProcessesUnavailable != "" {
+	if !state.hasSample || state.snapshot.ProcessesUnavailable != "" {
 		card.Children = append(card.Children, pluginapi.View{Type: "text", Text: "N/A"})
 		return card
 	}
 	intervalOptions := []pluginapi.Option{{Value: "1", Label: "1 s"}, {Value: "2", Label: "2 s"}, {Value: "5", Label: "5 s"}, {Value: "10", Label: "10 s"}}
 	card.Children = append(card.Children, pluginapi.View{Type: "form", ID: "process-controls", Children: []pluginapi.View{
-		{Type: "text_input", ID: "filter", Label: "Process filter", Value: s.filter, Placeholder: "name filter"},
-		{Type: "select", ID: "sort", Label: "Sort", Value: s.sortBy, Options: []pluginapi.Option{{Value: "cpu", Label: "CPU"}, {Value: "memory", Label: "Memory"}}},
+		{Type: "text_input", ID: "filter", Label: "Process filter", Value: state.filter, Placeholder: "name filter"},
+		{Type: "select", ID: "sort", Label: "Sort", Value: state.sortBy, Options: []pluginapi.Option{{Value: "cpu", Label: "CPU"}, {Value: "memory", Label: "Memory"}}},
 		{Type: "select", ID: "interval", Label: "Interval", Value: strconv.Itoa(s.cfg.IntervalSeconds), Options: intervalOptions},
 		{Type: "button", ID: "apply", Label: "Apply", ActionID: "apply-settings", Tone: "primary"},
 	}})
-	processes := collector.SortAndFilterProcesses(s.snapshot.Processes, s.filter, s.sortBy, s.cfg.ProcessLimit)
+	processes := collector.SortAndFilterProcesses(state.snapshot.Processes, state.filter, state.sortBy, s.cfg.ProcessLimit)
 	if len(processes) == 0 {
 		card.Children = append(card.Children, pluginapi.View{Type: "empty", Text: "No matching processes"})
 		return card

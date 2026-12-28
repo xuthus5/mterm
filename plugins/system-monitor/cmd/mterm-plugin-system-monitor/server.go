@@ -21,10 +21,8 @@ type systemMonitorUIService interface {
 }
 
 type rpcServer struct {
-	reader  *bufio.Reader
-	writer  *bufio.Writer
-	writeMu sync.Mutex
-
+	reader   *bufio.Reader
+	host     *pluginapi.HostClient
 	service  systemMonitorUIService
 	mu       sync.Mutex
 	inflight map[string]context.CancelFunc
@@ -33,8 +31,14 @@ type rpcServer struct {
 }
 
 func serveRPC(service systemMonitorUIService, reader io.Reader, writer io.Writer) int {
+	host := pluginapi.NewHostClient(writer)
+	defer host.Close(nil)
+	return serveRPCWithHost(service, reader, host)
+}
+
+func serveRPCWithHost(service systemMonitorUIService, reader io.Reader, host *pluginapi.HostClient) int {
 	server := &rpcServer{
-		reader: bufio.NewReaderSize(reader, 64<<10), writer: bufio.NewWriterSize(writer, 64<<10),
+		reader: bufio.NewReaderSize(reader, 64<<10), host: host,
 		service: service, inflight: map[string]context.CancelFunc{},
 	}
 	defer server.cancelAll()
@@ -52,11 +56,25 @@ func serveRPC(service systemMonitorUIService, reader io.Reader, writer io.Writer
 		if len(frame) == 0 {
 			continue
 		}
-		var request pluginapi.RPCRequest
-		if err := json.Unmarshal(frame, &request); err != nil || request.JSONRPC != pluginapi.JSONRPCVersion {
+		var envelope struct {
+			JSONRPC string              `json:"jsonrpc"`
+			ID      json.RawMessage     `json:"id"`
+			Method  string              `json:"method"`
+			Params  json.RawMessage     `json:"params"`
+			Result  json.RawMessage     `json:"result"`
+			Error   *pluginapi.RPCError `json:"error"`
+		}
+		if err := json.Unmarshal(frame, &envelope); err != nil || envelope.JSONRPC != pluginapi.JSONRPCVersion {
 			server.writeError(nil, -32700, "invalid JSON-RPC request")
 			continue
 		}
+		if envelope.Method == "" && len(envelope.ID) > 0 {
+			if server.host != nil {
+				server.host.HandleResponse(envelope.ID, envelope.Result, envelope.Error)
+			}
+			continue
+		}
+		request := pluginapi.RPCRequest{JSONRPC: envelope.JSONRPC, ID: envelope.ID, Method: envelope.Method, Params: envelope.Params}
 		switch request.Method {
 		case pluginapi.MethodInitialize:
 			var params pluginapi.InitializeParams
@@ -104,7 +122,7 @@ func serveRPC(service systemMonitorUIService, reader io.Reader, writer io.Writer
 
 func (s *rpcServer) startUIRequest(id json.RawMessage, request pluginapi.UIRequest) {
 	key := cancelKey(id)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	s.mu.Lock()
 	if s.closed || len(s.inflight) >= maxSystemMonitorInflight {
 		s.mu.Unlock()
@@ -162,15 +180,13 @@ func (s *rpcServer) cancelAll() {
 }
 
 func (s *rpcServer) writeResult(id json.RawMessage, result any) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_ = pluginapi.WriteResult(s.writer, id, result)
-	_ = s.writer.Flush()
+	if s.host != nil {
+		_ = s.host.WriteResult(id, result)
+	}
 }
 
 func (s *rpcServer) writeError(id json.RawMessage, code int, message string) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_ = pluginapi.WriteError(s.writer, id, code, message)
-	_ = s.writer.Flush()
+	if s.host != nil {
+		_ = s.host.WriteError(id, code, message)
+	}
 }

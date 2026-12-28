@@ -225,6 +225,25 @@ func (s *PluginService) SetGlobalUpdateSettings(ctx context.Context, settings Pl
 	return s.manager.SetGlobalUpdateSettings(ctx, settings)
 }
 
+func (s *PluginService) PluginCenterSettings() PluginCenterSettings {
+	if s == nil || s.manager == nil {
+		return PluginCenterSettings{}
+	}
+	return s.manager.PluginCenterSettings()
+}
+
+func (s *PluginService) SetPluginCenterSettings(ctx context.Context, settings PluginCenterSettings) error {
+	if s == nil || s.manager == nil {
+		return ErrPluginManagerUnavailable
+	}
+	normalized, err := plugin.NormalizeProxyURL(settings.ProxyURL)
+	if err != nil {
+		return err
+	}
+	settings.ProxyURL = normalized
+	return s.manager.SetPluginCenterSettings(ctx, settings)
+}
+
 func (s *PluginService) SubscribeChanges(fn func()) func() {
 	if s == nil || s.manager == nil || fn == nil {
 		return func() {}

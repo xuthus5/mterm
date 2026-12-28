@@ -1,8 +1,8 @@
 # mterm 插件系统 EARS 任务清单
 
-版本：`0.1`  
-状态：全部 135 项已闭环；生产代码、测试、打包与文档均已落地（2026-12-27）  
-日期：`2026-12-27`  
+版本：`0.2`
+状态：全部 139 项已闭环；生产代码、测试、打包与文档均已落地（2026-12-28）
+日期：`2026-12-28`
 设计依据：[`plugin-system-design.md`](plugin-system-design.md)
 
 ## 0. 约定
@@ -97,13 +97,16 @@
 | PLUG-RPC-010 | 0 | P1 | 当插件请求自身凭据或配置时，系统必须只暴露 `plugin#<id>#` 和本插件 `plugin_state` namespace；主机凭据和主程序全局密钥必须不可读取。 | done | `TestPluginSelfSecretsAndStateIsolation` |
 | PLUG-RPC-011 | 0 | P0 | 当插件产生 stderr 或日志时，系统必须启用脱敏、限速、截断和环形保存；日志输出不得阻塞协议读写或将未脱敏秘密写入 `mterm.log`。 | done | `TestPluginLogRedactionAndBoundedStorage` |
 | PLUG-RPC-012 | 1 | P1 | 当插件进程退出、崩溃或监督器执行停止时，系统必须关闭管道、取消所有未完成请求、终止子进程树并让监督器进入明确状态，不遗留孤儿进程或 goroutine。 | done | `TestPluginSupervisorCleanup`、`TestPluginNaturalExitKillsDescendants`、`TestPluginSupervisorStopWithCanceledContextStillKills`、`-race` |
+| PLUG-RPC-013 | 1 | P0 | 当插件读取当前 SSH 会话的远端系统指标或 Kubernetes 资源时，系统必须同时校验 `session:context` 与对应只读权限，仅使用插件已绑定且当前已连接的 SSH 窗格既有传输执行主程序固定只读探针或固定白名单 `kubectl`；不得新建本地终端或 SSH 连接、不得接受插件提供的任意命令、不得访问 Secret/写集群，失败或断开时不得静默回退本机数据。 | done | `TestPluginRemoteSessionHostCallsRequirePermissionsAndBinding`、`TestPluginRemoteReadAuditThrottlesHighFrequencyCalls`、`TestHostBridgeRemoteSessionReadsDoNotDependOnAI`、`TestHostBridgeMapsSessionReadErrorReasons`、`TestSessionReadSystemSnapshotUsesLiveTransport`、`TestKubectlValidationRejectsUnsafeRequests`、`TestRemoteSystemProbeScriptOnLinux` |
+| PLUG-RPC-014 | 1 | P0 | 当 Windows 上由宿主后台启动或停止插件进程时，系统必须使用 `CREATE_NO_WINDOW` 和 `HideWindow` 隐藏插件及 `taskkill` 的控制台窗口；点击插件图标或在后台调用宿主能力时不得弹出本地黑终端。 | done | `TestWindowsPluginProcessHiddenBackground`、Windows `go test -c ./internal/infrastructure/plugins` 与六端构建 |
+| PLUG-RPC-015 | 1 | P0 | 当插件在处理 UI 请求期间调用宿主 API 时，系统必须支持同一条 stdin/stdout 双向 JSON-RPC 连接上的并发请求、宿主响应、取消和错误 reason 回传，且写帧不得交错。 | done | `TestHostClientMultiplexesConcurrentCalls`、`TestHostClientCancellationAndLateResponse`、`TestHostClientPropagatesErrorReason`、`TestSystemMonitorDuplexHostRemoteSnapshot`、`TestK8sDuplexHostRemoteSession` |
 
 ## 5. 插件中心、会话入口与声明式 UI
 
 | ID | 阶段 | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|---|
 | PLUG-UI-001 | 1 | P0 | 当主窗口构建顶部栏时，系统必须在右上角显示“插件中心”图标入口，带 accessible label、Tooltip 和更新/错误 badge；点击打开插件中心，不占用现有主题和设置按钮的点击区域。 | done | `TestPluginCenterTopBarEntryAndAccessibility` |
-| PLUG-UI-002 | 1 | P0 | 当打开插件中心时，系统必须提供“市场 / 已安装 / 更新”导航和搜索、分类、来源筛选；缺少市场源时仍可离线导入和管理已安装插件。 | done | `TestPluginCenterLayoutAndOfflineMode` |
+| PLUG-UI-002 | 1 | P0 | 当打开插件中心时，系统必须提供“市场 / 已安装 / 更新 / 设置”导航和搜索、分类、来源筛选；缺少市场源时仍可离线导入和管理已安装插件。 | done | `TestPluginCenterLayoutAndOfflineMode`、`TestPluginCenterSettingsProxyWorkflow` |
 | PLUG-UI-003 | 1 | P0 | 当展示插件卡片和详情时，系统必须显示名称、图标、版本、发布者、签名状态、第三方标识、平台、大小、描述和权限；未知或校验失败状态必须明显，不得显示为可启用。 | done | `TestPluginCenterCardMetadataAndTrustLabels` |
 | PLUG-UI-004 | 1 | P0 | 当用户安装插件时，系统必须显示权限确认和发布者指纹；取消确认不得下载或安装，确认后记住用户选择并允许后续更新继续校验同一信任根。 | done | `TestPluginInstallConsentFlow` |
 | PLUG-UI-005 | 1 | P0 | 当打开已安装插件详情时，系统必须提供启用/停用、配置、版本、权限、日志、重启、更新、回滚和卸载入口；不适用动作必须禁用并说明原因。 | done | `TestPluginInstalledDetailActions` |
@@ -117,13 +120,17 @@
 | PLUG-UI-013 | 1 | P1 | 当插件提供配置 Schema 时，系统必须自动生成可访问表单，校验类型、必填、范围和选项，提交后通过标准 RPC 返回插件，并保持插件实例配置隔离。 | done | `TestPluginConfigSchemaForm` |
 | PLUG-UI-014 | 1 | P1 | 当插件声明链接或 Markdown 时，系统必须使用现有安全 Markdown/URL 校验，只允许用户点击触发 http/https 外部链接；不得执行脚本、HTML 或主程序导入。 | done | `TestPluginUISafeLinksAndMarkdown` |
 | PLUG-UI-015 | 2 | P2 | 当插件提供需要独立窗口的自定义 UI 时，系统必须在插件中心明确显示“打开插件窗口”，由插件进程自己管理窗口；主程序不得把第三方原生控件嵌入主窗口。 | done | `TestPluginOwnWindowIsolatedSurface` |
+| PLUG-UI-016 | 1 | P0 | 当刷新、重连或恢复插件工具坞时，系统必须按该 dock 自身窗格解析当前会话，不跟随其他活动标签或窗格；本地 Shell 与 application-scope 不得误标为远端，远端会话缺少 `session:context` 时插件仍须识别其为远端且不得伪装成本机数据；SSH 断开时立即停止轮询，重连时取消旧刷新并使用新会话刷新。 | done | `TestPluginDockUsesItsOwnPaneSession`、`TestPluginDockRefreshesOnReconnectWithConnectedSession`、`TestPluginDockReconnectCancelsStaleDisconnectRefresh`、`TestPluginDockDisconnectDuringInitialOpenReloadsDisconnectedSession`、`TestPluginSessionForLocalShellIsNotRemote`、`TestPluginSessionToolbarIcon`、`TestPluginSessionContextFlagsRemoteAndStripsHostDetails` |
+| PLUG-UI-017 | 1 | P1 | 当鼠标悬停在插件市场的“安装”按钮上时，按钮必须切换为当前应用主题的强调色悬停/按下状态，不得回落为灰色 `SurfaceHover`。 | done | `TestPluginMarketInstallButtonHoverUsesAccentHover` |
+| PLUG-UI-018 | 1 | P1 | 当用户在插件中心设置页配置、修改或清除代理时，界面必须显示当前生效状态（凭据脱敏）、校验反馈和保存结果，并在重新打开插件中心后恢复已保存值。 | done | `TestPluginCenterSettingsProxyWorkflow`、`TestPluginCenterProxySettingsPersistenceIsolation` |
+| PLUG-UI-019 | 1 | P0 | 当插件工具坞收到定时刷新、操作回复或结构相同的新 `View` 快照时，系统必须通过 MyGo 细粒度响应式绑定原地更新文本、状态、进度、按钮和表格单元格，不得重建 dock 外壳或滚动容器，也不得把用户滚动位置重置到顶部；当结构变化需要局部重建或切换工具坞后返回时，必须使用 `ScrollState` 恢复滚动位置。 | done | `TestPluginDockRefreshUpdatesInPlaceWithoutResettingScroll`、`TestPluginDockStructuralRefreshAndRemountPreserveScroll` |
 
 ## 6. 权限、安全与审计
 
 | ID | 阶段 | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|---|
 | PLUG-SEC-001 | 1 | P0 | 当插件首次安装或启用且未声明权限时，系统必须默认不授予任何宿主能力；只有用户确认的权限集合可生效。 | done | `TestPluginDefaultDenyPermissions` |
-| PLUG-SEC-002 | 1 | P0 | 当展示权限时，系统必须区分 `hosts:read`、`ssh:execute`、`sftp:write`、`tunnels:manage`、`secrets:self`、`clipboard:write`、`links:open` 等语义，不得使用“全部权限”模糊授权。 | done | `TestPluginPermissionCatalog` |
+| PLUG-SEC-002 | 1 | P0 | 当展示权限时，系统必须区分 `hosts:read`、`session:context`、`session:system-read`、`session:k8s-read`、`ssh:execute`、`sftp:write`、`tunnels:manage`、`secrets:self`、`clipboard:write`、`links:open` 等语义，不得使用“全部权限”模糊授权。 | done | `TestPluginPermissionCatalog` |
 | PLUG-SEC-003 | 1 | P0 | 当插件更新新增权限时，系统必须暂停自动安装并显示权限 diff；用户拒绝后新版本不得切换，旧版本继续运行。 | done | `TestPluginUpdatePermissionDiffRequiresConsent` |
 | PLUG-SEC-004 | 1 | P0 | 当插件调用有副作用能力时，系统的风险等级、审批和审计必须由主程序决定；插件自报只读或低风险不能降低实际策略。 | done | `TestPluginCannotDowngradeRisk` |
 | PLUG-SEC-005 | 1 | P0 | 当插件尝试读取主机密码、私钥口令、原始私钥、主程序 API Key、MCP Token、主程序策略或 updater 配置时，系统必须返回 `permission_denied` 或能力不存在。 | done | `TestPluginHardDeniedCapabilities` |
@@ -165,10 +172,11 @@
 |---|---|---|---|---|---|
 | PLUG-MKT-001 | 2 | P0 | 当插件中心访问市场时，系统必须读取签名静态索引并验证索引签名、schemaVersion、条目 ID、版本、目标平台和包摘要；损坏或未签名索引不得显示为可安装。 | done | `TestPluginMarketSignedIndexValidation`、`TestPluginCatalogInstallRejectsPackageIdentityMismatch` |
 | PLUG-MKT-002 | 2 | P1 | 当用户添加第三方市场源时，系统必须确认 HTTPS URL、源名称和公钥，并保存来源；不能在安装过程中由插件回调自动新增市场源。 | done | `TestPluginMarketSourceManagement` |
-| PLUG-MKT-003 | 2 | P1 | 当市场请求使用系统代理、认证或受限网络时，系统必须遵循代理和超时设置，拒绝重定向到非 HTTPS，且不得把认证 Token 写入 URL、日志、索引缓存或插件 Manifest。 | done | `TestPluginMarketNetworkPolicyAndSecretHandling`、`TestGitHubTokenHostGating` |
+| PLUG-MKT-003 | 2 | P1 | 当市场请求使用系统代理或插件中心配置的自定义代理、认证或受限网络时，系统必须遵循代理和超时设置，拒绝重定向到非 HTTPS，且不得把认证 Token 写入 URL、日志、索引缓存或插件 Manifest。 | done | `TestPluginMarketNetworkPolicyAndSecretHandling`、`TestGitHubTokenHostGating`、`TestPluginCenterProxyRoutesCatalogInstallAndUpdates` |
 | PLUG-MKT-004 | 1 | P1 | 当用户在没有市场源或离线环境中打开插件中心时，系统必须仍能展示已安装插件并支持导入离线插件包和查看本地日志。 | done | `TestPluginCenterOfflineWorkflow` |
 | PLUG-MKT-005 | 2 | P1 | 当市场插件安装包包含非当前平台产物时，系统必须忽略/拒绝该包并显示目标平台不匹配，不允许主程序尝试运行它。 | done | `TestPluginMarketPlatformMismatch` |
 | PLUG-MKT-006 | 2 | P1 | 当市场索引或插件元数据超过大小限制时，系统必须截断/拒绝并保持插件中心可用；插件列表和详情不得因恶意文本、长名称或长描述重叠或越界。 | done | `TestPluginCenterLongTextLayoutAndLimits` |
+| PLUG-MKT-007 | 2 | P0 | 当用户在插件中心设置中保存、修改或清除代理时，系统必须持久化配置并立即应用到市场索引、插件安装、更新检查、GitHub 资产与更新包下载等全部插件中心外出 HTTP 请求；未配置时恢复跟随系统代理环境变量，支持 `http`/`https`/`socks5`/`socks5h`，拒绝非法地址，不得在错误或日志中回显代理用户名与密码，状态仅显示隐藏密码后的脱敏地址。 | done | `TestPluginCenterProxySettingsPersistenceIsolation`、`TestPluginCenterProxyRestoresInjectedFallback`、`TestPluginCenterProxyRoutesCatalogInstallAndUpdates`、`TestPluginCenterProxyErrorsDoNotLeakCredentials`、`TestPluginCenterSettingsProxyWorkflow`、`TestPluginProxyURLNormalization`、`TestPluginProxyURLRedaction` |
 
 ## 9. 官方功能外置与主程序减重
 
@@ -180,43 +188,43 @@
 | PLUG-EXT-004 | 3 | P1 | 当选择一个拆出候选（优先 `AssistantModelPort` 或 MCP Server worker）时，必须记录拆分前后主程序 exe、安装包、插件包、启动内存和 RPC 成本；只有收益为正才保留拆分。 | done | [`docs/plugin-split-benchmark.md`](plugin-split-benchmark.md) |
 | PLUG-EXT-005 | 3 | P1 | 当主程序升级时，已安装插件必须按 API 主版本和 minHostVersion 校验；核心升级不得自动授予插件新增权限，也不得让插件更新影响核心 updater。 | done | `TestPluginHostUpgradeCompatibility` |
 | PLUG-EXT-006 | 1 | P0 | 当官方示例随发行包分发时，系统必须把签名插件包作为应用资源提供并显示为“内置官方、未安装/未启用”；不得静态链接或默认启动，卸载后保留可重新安装但不得自动恢复。 | done | `TestOfficialPluginDistributionBuildAndSigning`、`TestBundledOfficialPluginNoDowngrade`、`.github/workflows/release.yml` |
-| PLUG-EXT-007 | 2 | P1 | 当应用升级带来的内置官方插件版本低于用户已安装版本时，系统不得自动降级；只有签名有效、没有权限扩张且用户允许时才能把更高版本的内置包作为更新候选。 | done | `TestBundledOfficialPluginNoDowngrade` |
+| PLUG-EXT-007 | 2 | P1 | 当应用升级带来的内置官方插件版本低于用户已安装版本时，系统不得自动降级；更高版本内置包必须通过签名/平台/API/`minHostVersion` 校验，权限扩张必须展示 diff 并等待用户明确确认，不能自动授权或静默启用。 | done | `TestBundledOfficialPluginNoDowngrade`、`TestBundledOfficialUpdateWithPermissionsRequiresConsent` |
 
 ## 10. 官方 Kubernetes 官方插件
 
 | ID | 阶段 | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|---|
 | PLUG-K8S-001 | 2 | P0 | 当构建 Kubernetes 官方插件时，它必须是 `plugins/k8s` 下的独立 Go module，依赖 limit、分页 client-go 和公开 pluginapi；根 `go.mod` 与 `cmd/mterm` 不得包含 k8s.io 依赖。 | done | `TestPluginProcessDoesNotLinkPluginBinary`、`.github/workflows/ci.yml` 六端矩阵、`scripts/ci-local.sh` |
-| PLUG-K8S-002 | 2 | P0 | 当官方 K8s 包随发行版提供时，它必须使用官方插件公钥签名并默认禁用；用户启用后显示一个会话工具栏图标，点击以 `plugin:<id>` 打开右侧 dock，scope 为 application，不依赖当前 SSH 主机。 | done | `TestK8sOfficialBundleAndToolbarEntry` |
-| PLUG-K8S-003 | 2 | P0 | 当用户首次配置 Kubernetes 时，面板必须要求通过文件选择或显式路径确认 kubeconfig，默认路径只能作为候选；插件不得后台遍历用户目录，也不得把 kubeconfig 内容、证书或 token 写入 bbolt/日志/UI。 | done | `TestK8sKubeconfigSelectionAndSecretProtection` |
+| PLUG-K8S-002 | 2 | P0 | 当官方 K8s 包随发行版提供时，它必须使用官方插件公钥签名并默认禁用；用户启用后显示会话工具栏图标，点击以 `plugin:<id>` 打开该窗格右侧 dock；`scope=current-session` 在 SSH 会话中绑定当前远端主机，经宿主只读白名单查询远端 `kubectl`，仅本地 Shell 才使用显式 kubeconfig。 | done | `TestK8sOfficialBundleAndToolbarEntry`、`TestOfficialPluginManifestsBindCurrentSession`、`TestK8sRemoteSessionUsesOnlyRemoteSource`、`TestK8sMultipleRemoteSessionsStayIsolated` |
+| PLUG-K8S-003 | 2 | P0 | 当处于本地 Shell 模式时，面板必须要求通过文件选择或显式路径确认 kubeconfig，默认路径只能作为候选；SSH 会话不得读取或回退本地 kubeconfig，也不得把 kubeconfig 内容、证书或 token 写入 bbolt/日志/UI。 | done | `TestK8sKubeconfigSelectionAndSecretProtection`、`TestK8sConfigureDoesNotReadLocalKubeconfigUntilLocalSession`、`TestK8sRemoteDisconnectAndMissingPermissionNeverFallBack`、`TestK8sRemoteSessionUsesOnlyRemoteSource` |
 | PLUG-K8S-004 | 2 | P0 | 当选择或切换 context 时，系统必须验证 context 存在、取消旧 context 请求、释放旧客户端并显示当前 context；不同集群响应不得串入当前面板。 | done | `TestK8sContextSwitchCancellation`、`TestK8sRequestCancelHandleRetainedAcrossGenerations` |
 | PLUG-K8S-005 | 2 | P0 | 当选择 namespace 时，面板必须支持单个 namespace 和“全部 namespace”，并把选择限制在有权列出的 namespace；无权 namespace 不得从其他列表泄漏。 | done | `TestK8sNamespaceSelectionAndRBAC` |
-| PLUG-K8S-006 | 2 | P0 | 当 K8s 插件 P0 运行时，面板必须以只读方式提供 overview、nodes、deployments、statefulsets、daemonsets、jobs、cronjobs、pods、services、ingresses 和 events 的摘要。 | done | `TestK8sReadOnlyResourceViews` |
-| PLUG-K8S-007 | 2 | P0 | 当读取 Kubernetes 资源时，插件不得请求或显示 Secret 内容、Pod 环境变量、ServiceAccount token、卷挂载内容或 kubeconfig 私钥字段；日志和错误也不得包含授权 header。 | done | `TestK8sNoSecretsOrCredentialLeakage` |
+| PLUG-K8S-006 | 2 | P0 | 当 K8s 插件 P0 在 SSH 会话中运行时，面板必须通过宿主固定只读白名单调用远端 `kubectl`，以只读方式提供 overview、nodes、deployments、statefulsets、daemonsets、jobs、cronjobs、pods、services、ingresses 和 events 的摘要；本地 Shell 模式使用显式 kubeconfig 的 client-go。 | done | `TestK8sReadOnlyResourceViews`、`TestRemoteManagerOverviewSelectionDetailAndLogs`、`TestK8sRemoteDetailAndPodLogsFlow`、`TestK8sDuplexHostRemoteSession` |
+| PLUG-K8S-007 | 2 | P0 | 当读取 Kubernetes 资源（远端 `kubectl` 或本地 client-go）时，插件及主程序不得请求或显示 Secret 内容、Pod 环境变量、ServiceAccount token、卷挂载内容或 kubeconfig 私钥字段；日志和错误也不得包含授权 header。 | done | `TestK8sNoSecretsOrCredentialLeakage`、`TestKubectlValidationRejectsUnsafeRequests`、`TestHostRemoteSourceMethodsAndErrorMapping` |
 | PLUG-K8S-008 | 2 | P0 | 当资源列表包含长名称、label、annotation 或事件消息时，系统必须使用 list/table helper、Tooltip、字段截断、分页和单行省略；内容不得覆盖相邻列或越出 dock 宽度。 | done | `TestK8sResourceListLayoutNoOverlap` |
 | PLUG-K8S-009 | 2 | P1 | 当打开资源详情时，面板必须按声明式分组展示 metadata、labels/annotations（脱敏）、conditions、containers 和关联事件，并对超限字段显示截断标记。 | done | `TestK8sResourceDetailLayoutAndLimits`、`TestK8sRelatedEventsFieldSelectorAndOrdering` |
-| PLUG-K8S-010 | 2 | P0 | 当 kubeconfig 不存在、认证失败、RBAC Forbidden、API 版本不支持、超时、429 或集群不可达时，面板必须保留可操作结构并显示对应可恢复错误；其他可访问资源继续展示。 | done | `TestK8sErrorAndRBACMatrix` |
-| PLUG-K8S-011 | 2 | P0 | 当面板隐藏或插件停用时，系统必须暂停定时刷新、取消 watch/list context 并释放 Kubernetes 客户端；重新打开后只刷新当前 context。 | done | `TestK8sPollingPauseCancelAndCleanup` |
+| PLUG-K8S-010 | 2 | P0 | 当远端缺少 `kubectl`、SSH 断开、缺少 `session:context`/`session:k8s-read`、认证失败、RBAC Forbidden、context 不存在、超时或不可达，或本地 kubeconfig 不存在、认证失败、API 版本不支持、429 时，面板必须保留可操作结构并显示对应可恢复错误；远端错误绝不静默回退本地集群。 | done | `TestK8sErrorAndRBACMatrix`、`TestRemoteManagerErrorsAndCloseCancellation`、`TestK8sRemoteDisconnectAndMissingPermissionNeverFallBack`、`TestK8sRemoteReadPermissionDeniedShowsPermissionRequired`、`TestHostRemoteSourceMethodsAndErrorMapping` |
+| PLUG-K8S-011 | 2 | P0 | 当面板隐藏、SSH 会话断开或插件停用时，系统必须暂停定时刷新、取消 list context 并释放远端请求或本地 Kubernetes 客户端；重连或重新打开后按该窗格当前会话刷新，不展示本地集群数据。 | done | `TestK8sPollingPauseCancelAndCleanup`、`TestK8sMultipleRemoteSessionsStayIsolated`、`TestK8sRemoteDisconnectAndMissingPermissionNeverFallBack`、`TestPluginDockRefreshesOnReconnectWithConnectedSession`、`TestPluginDockReconnectCancelsStaleDisconnectRefresh` |
 | PLUG-K8S-012 | 2 | P0 | 当插件处于 P0 阶段时，系统不得暴露 scale、restart、cordon、delete、exec、port-forward 或任何集群写动作；所有入口必须只读。 | done | `TestK8sP0HasNoMutationSurface` |
 | PLUG-K8S-013 | 3 | P1 | 当后续开放集群变更时，插件必须通过宿主 `external-action/request` 提交 context/namespace/资源/动作/参数摘要，主程序完成用户确认与审计并发放一次性 lease 后才能执行；失败不得自动重试。 | done | `TestK8sMutationRequiresApprovalLeaseAndAudit` |
 | PLUG-K8S-014 | 3 | P1 | 当用户显式打开 Pod 日志时，系统必须限制返回字节/行数、取消旧日志流、提示日志可能包含敏感信息，并不得把完整日志写入持久化插件 state。 | done | `TestK8sPodLogExplicitBoundsAndRedaction` |
-| PLUG-K8S-015 | 2 | P0 | 当测试 K8s 插件时，必须使用 fake client 覆盖 context、分页、RBAC、API 版本、超时、取消、Secret 禁止和 UI 错误，不依赖真实集群；另提供可选 kind 集成验证。 | done | `TestK8sPluginFakeClientSuite`、`scripts/plugin-k8s-kind-smoke.sh`、`.github/workflows/ci.yml` 可选 job |
+| PLUG-K8S-015 | 2 | P0 | 当测试 K8s 插件时，必须使用 fake client 与 fake remote source 覆盖本地/远端 context、namespace、pagination、RBAC、API 版本、超时、取消、Secret 禁止、断线/缺权限不回退和 UI 错误，不依赖真实集群；另提供可选 kind 集成验证。 | done | `TestK8sPluginFakeClientSuite`、`TestRemoteManagerOverviewSelectionDetailAndLogs`、`TestK8sRemoteSessionUsesOnlyRemoteSource`、`TestK8sDuplexHostRemoteSession`、`scripts/plugin-k8s-kind-smoke.sh`、`.github/workflows/ci.yml` 可选 job |
 
 ## 11. 官方系统资源插件
 
 | ID | 阶段 | P | EARS 验收条件 | 现状 | 验证 |
 |---|---|---|---|---|---|
 | PLUG-SYS-001 | 1 | P0 | 当构建系统资源官方插件时，它必须是 `plugins/system-monitor` 下的独立 Go module，采集依赖只存在于插件 module；主程序不得导入指标库、采集器或插件代码。 | done | `TestPluginProcessDoesNotLinkPluginBinary`、`.github/workflows/ci.yml` 六端矩阵、`scripts/ci-local.sh` |
-| PLUG-SYS-002 | 1 | P0 | 当官方系统资源包随发行版提供时，它必须使用官方插件公钥签名并默认禁用；启用后显示一个会话工具栏图标，点击打开右侧 dock，scope 为 application，且不请求当前 SSH 主机上下文。 | done | `TestSystemMonitorBundleToolbarAndAppScope` |
-| PLUG-SYS-003 | 1 | P0 | 当系统资源面板运行时，必须展示本机 CPU（总量/每核/load 或平台等价）、内存/swap、uptime、磁盘容量/使用率、网络累计/速率和进程摘要，并统一单位为 KiB/MiB/GiB。 | done | `TestSystemMonitorMetricsAndUnits` |
+| PLUG-SYS-002 | 1 | P0 | 当官方系统资源包随发行版提供时，它必须使用官方插件公钥签名并默认禁用；启用后显示会话工具栏图标并打开该窗格右侧 dock；`scope=current-session` 在 SSH 会话中展示远端主机指标，在本地 Shell 中才使用本机采集，不得静默回退。 | done | `TestSystemMonitorBundleToolbarAndSessionScope`、`TestOfficialPluginManifestsBindCurrentSession`、`TestRemoteSessionUsesRemoteSamplerAndNeverLocalCollector`、`TestRemoteFailureAndDisconnectNeverFallBackToLocal` |
+| PLUG-SYS-003 | 1 | P0 | 当系统资源面板运行时，必须展示当前会话的 CPU（总量/每核/load 或平台等价）、内存/swap、uptime、磁盘容量/使用率、网络累计/速率和进程摘要，并统一单位为 KiB/MiB/GiB；SSH 会话必须使用主程序固定远端只读探针，本地 Shell 使用插件内本机采集器。 | done | `TestSystemMonitorMetricsAndUnits`、`TestRemoteSessionUsesRemoteSamplerAndNeverLocalCollector`、`TestRemoteSystemProbeScriptOnLinux`、`TestSystemMonitorDuplexHostRemoteSnapshot` |
 | PLUG-SYS-004 | 1 | P0 | 当展示进程列表时，系统必须限制 top N、隐藏完整命令行/环境变量/打开文件、支持名称筛选与 CPU/内存排序，P0 不提供结束进程或其他控制按钮。 | done | `TestSystemMonitorProcessPrivacyAndReadOnly` |
 | PLUG-SYS-005 | 1 | P0 | 当面板可见时，默认按 1 秒采样并由用户选择 1/2/5/10 秒；上一帧未完成不得重入，面板隐藏或插件停用必须暂停 ticker、取消 context 并释放采集 goroutine。 | done | `TestSystemMonitorSamplingPauseAndNoReentry` |
-| PLUG-SYS-006 | 1 | P0 | 当平台缺少指标或当前用户权限不足时，必须对被限制字段显示 unavailable/N-A，其他指标继续工作，不得请求提权、执行 shell 或阻塞面板。 | done | `TestSystemMonitorUnavailableAndNoElevation` |
+| PLUG-SYS-006 | 1 | P0 | 当远端断开、缺少 `session:context`/`session:system-read`、远端探针失败，或本地平台缺少指标/权限不足时，必须显示对应 Disconnected/Permission required/unavailable，不得回退本机数据、请求提权、执行插件提供的 shell 或阻塞面板。 | done | `TestSystemMonitorUnavailableAndNoElevation`、`TestRemoteFailureAndDisconnectNeverFallBackToLocal`、`TestRemoteReadPermissionDeniedShowsPermissionRequired`、`TestLocalShellStillUsesLocalCollector` |
 | PLUG-SYS-007 | 1 | P1 | 当需要趋势展示时，插件只能保留内存中最多 60 个采样点用于 sparkline；插件停用/卸载必须释放历史，不得写遥测、上传网络或持久化完整采样。 | done | `TestSystemMonitorBoundedHistoryNoTelemetry` |
 | PLUG-SYS-008 | 1 | P0 | 当系统资源面板使用声明式 UI 时，CPU/内存/磁盘/网络卡片和进程表必须使用核心 themes/font/焦点/无障碍规则，并验证窄 dock、长接口/挂载点/进程名不重叠、不越出视口。 | done | `TestSystemMonitorUILayoutAndTheme` |
 | PLUG-SYS-009 | 1 | P0 | 当插件 lazy 启动、关闭面板、停用、卸载或主程序退出时，系统必须停止 collector、关闭协议流并保证没有遗留 ticker/goroutine/子进程。 | done | `TestSystemMonitorLifecycleAndRace` |
 | PLUG-SYS-010 | 2 | P1 | 当后续开放结束进程、调整优先级或服务控制时，插件必须通过外部动作审批/审计接口执行，并获得明确用户确认；未实现前不得暴露这些入口。 | done | `TestSystemMonitorMutationsRequireApproval` |
-| PLUG-SYS-011 | 1 | P0 | 当测试系统资源插件时，必须使用 fake collector 覆盖 CPU/内存/磁盘/网络差分、限值、空数据、平台错误和暂停恢复，并在 Linux/macOS/Windows 目标完成无 cgo 构建。 | done | `TestSystemMonitorFakeCollectorSuite`、六端构建 |
+| PLUG-SYS-011 | 1 | P0 | 当测试系统资源插件时，必须使用 fake collector 与 fake remote sampler 覆盖本地/远端 CPU/内存/磁盘/网络差分、限值、空数据、远端失败/断线/缺权限不回退、多会话隔离、暂停恢复，并在 Linux/macOS/Windows 目标完成无 cgo 构建。 | done | `TestSystemMonitorFakeCollectorSuite`、`TestRemoteSessionUsesRemoteSamplerAndNeverLocalCollector`、`TestMultipleRemoteSessionsKeepIndependentState`、`TestSystemMonitorDuplexHostRemoteSnapshot`、六端构建 |
 
 ## 12. 测试、文档与交付
 
@@ -255,9 +263,10 @@
 | `go test -race ./... -count=1` | 根 module 全部通过 |
 | `go test -race ./... -count=1`（两个官方插件 module） | 全部通过 |
 | 六端 `CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go build ./...`（根、system-monitor、k8s） | `linux/windows/darwin` × `amd64/arm64` 全部通过 |
+| Windows 测试编译（根、system-monitor、k8s） | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -exec=/bin/true ./...` 全部通过；`GOOS=windows go test -c ./internal/infrastructure/plugins` 通过，覆盖 Windows `CREATE_NO_WINDOW`/`HideWindow` 隐藏后台启动测试 |
 | `scripts/build-official-plugins.sh all dist/official-plugins resources <url>` | 使用独立官方插件/市场密钥生成 12 个签名包（2 插件 × 6 平台）、2 个更新索引与签名 `plugin-market-index.json`；逐包回读并独立用 Ed25519 验签通过，资源副本与发布资产摘要一致 |
-| 签名官方包内二进制 JSON-RPC 冒烟 | 解包 `resources/linux-amd64/plugins/official/linux-amd64/` 的两个实际包，执行 `plugin.initialize` → `plugin.initialized` → `plugin.ui.call(open)` → `plugin.shutdown`，均健康退出；Kubernetes 插件通过本地模拟 Kubernetes API 完成真实 client-go 查询 |
-| `go tool mygo build -platform linux/amd64 -version 0.0.1 -o dist` | 生成 Linux 可执行文件、`.tar.gz`、`.deb`、`.rpm`；归档内均包含 `plugins/official/linux-amd64/*.mterm-plugin` |
+| 签名官方包内二进制 JSON-RPC 冒烟 | 解包 `resources/linux-amd64/plugins/official/linux-amd64/` 的两个 0.2.0 实际包，完成 `plugin.initialize` → `plugin.initialized` → `plugin.ui.call(open)` → `plugin.shutdown`；本地模式正常打开，远端模式经模拟宿主验证 System Monitor 2 次远端采样、Kubernetes 10 次白名单查询均返回 `Remote SSH` 视图，权限拒绝模式均返回 `Permission required` 且 `RefreshMs=0`，进程均健康退出 |
+| `go tool mygo build -platform linux/amd64 -o dist` | 生成 `0.0.2` 的 Linux 可执行文件、`.tar.gz`、`.deb`、`.rpm`；`.tar.gz` 与 `.rpm` 均包含 `plugins/official/linux-amd64/*-0.2.0-*.mterm-plugin` |
 | `go test ./internal/infrastructure/plugins -run '^$' -bench BenchmarkPluginRPCHealth -benchtime=300x -benchmem` | `34936 ns/op`、`2721 B/op`、`57 allocs/op` |
 | [`plugin-split-benchmark.md`](plugin-split-benchmark.md) | 记录主程序 exe、核心安装包、内置插件资源包、启动 RSS 与 RPC 成本真实测量 |
 | `scripts/plugin-k8s-kind-smoke.sh` + CI `k8s-kind-smoke` job | 可选 kind 集成验证已提供；本地环境无 Docker/kind，未在本机执行 |

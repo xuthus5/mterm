@@ -171,7 +171,7 @@ func buildDependencies() (presentation.Dependencies, func() error, error) {
 			bundledDir = filepath.Join(resources, "plugins", "official", runtime.GOOS+"-"+runtime.GOARCH)
 		}
 	}
-	hostBridge := pluginmanager.NewHostBridge(services.AI)
+	hostBridge := pluginmanager.NewHostBridge(services.AI, services.SessionRead)
 	marketURL := strings.TrimSpace(os.Getenv("MTERM_PLUGIN_MARKET_URL"))
 	if marketURL == "" {
 		marketURL = pluginmanager.DefaultOfficialMarketURL

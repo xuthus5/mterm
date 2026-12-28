@@ -18,6 +18,8 @@ var (
 	ErrUnsupported     = errors.New("kubernetes resource or API unsupported")
 	ErrUnreachable     = errors.New("kubernetes cluster unreachable")
 	ErrNotFound        = errors.New("kubernetes resource not found")
+	ErrSession         = errors.New("ssh session unavailable")
+	ErrPermission      = errors.New("plugin permission denied")
 )
 
 type Error struct {
@@ -79,6 +81,10 @@ func ErrorInfoFrom(err error) ErrorInfo {
 		kind = "cancelled"
 	case errors.Is(err, ErrUnreachable):
 		kind = "unreachable"
+	case errors.Is(err, ErrSession):
+		kind = "session"
+	case errors.Is(err, ErrPermission):
+		kind = "permission"
 	}
 	message := err.Error()
 	message = truncateUTF8(message, 240)

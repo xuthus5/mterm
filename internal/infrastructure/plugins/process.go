@@ -667,6 +667,12 @@ func (p *PluginProcess) handleHostRequest(ctx context.Context, id json.RawMessag
 			code = status
 		}
 		resp.Error = &pluginapi.RPCError{Code: code, Message: sanitizeProtocolError(err.Error())}
+		var hostErr *HostError
+		if errors.As(err, &hostErr) && hostErr.Reason != "" {
+			if raw, marshalErr := json.Marshal(map[string]string{"reason": hostErr.Reason}); marshalErr == nil {
+				resp.Error.Data = raw
+			}
+		}
 	} else {
 		resp.Result = mustJSON(result)
 		if len(resp.Result) > pluginapi.MaxFrameBytes {
@@ -686,6 +692,7 @@ func (p *PluginProcess) writeFrameBounded(body []byte, timeout time.Duration) er
 
 type HostError struct {
 	Code    int
+	Reason  string
 	Message string
 }
 

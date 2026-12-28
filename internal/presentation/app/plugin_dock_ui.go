@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	pluginapi "mterm/pkg/pluginapi/v1"
 
@@ -175,6 +177,157 @@ func pluginViewHasAction(view pluginapi.View, actionID string) bool {
 	return false
 }
 
+func pluginViewPathIndices(path string) []int {
+	path = strings.TrimPrefix(path, "v")
+	path = strings.TrimPrefix(path, "/")
+	if path == "" {
+		return nil
+	}
+	parts := strings.Split(path, "/")
+	indices := make([]int, 0, len(parts))
+	for _, part := range parts {
+		index, err := strconv.Atoi(part)
+		if err != nil || index < 0 {
+			return nil
+		}
+		indices = append(indices, index)
+	}
+	return indices
+}
+
+func (s *pluginDockState) peekView(indices []int) pluginapi.View {
+	if s == nil || s.view == nil {
+		return pluginapi.View{}
+	}
+	return pluginViewAtIndices(s.view.Peek(), indices)
+}
+
+func (s *pluginDockState) currentView(indices []int) pluginapi.View {
+	if s == nil || s.view == nil {
+		return pluginapi.View{}
+	}
+	return pluginViewAtIndices(s.view.Get(), indices)
+}
+
+func pluginViewAtIndices(root pluginapi.View, indices []int) pluginapi.View {
+	current := root
+	for _, index := range indices {
+		if index < 0 || index >= len(current.Children) {
+			return pluginapi.View{}
+		}
+		current = current.Children[index]
+	}
+	return current
+}
+
+func pluginAppendSignatureString(b *strings.Builder, value string) {
+	b.WriteString(strconv.Itoa(len(value)))
+	b.WriteByte(':')
+	b.WriteString(value)
+}
+
+func pluginViewStructureSignature(root pluginapi.View) string {
+	var b strings.Builder
+	pluginWriteViewStructure(&b, root, 0)
+	return b.String()
+}
+
+func pluginWriteViewStructure(b *strings.Builder, view pluginapi.View, depth int) {
+	if depth > pluginapi.MaxUIViewDepth {
+		b.WriteByte('!')
+		return
+	}
+	pluginAppendSignatureString(b, view.Type)
+	pluginAppendSignatureString(b, view.ID)
+	switch view.Type {
+	case "button":
+		pluginAppendSignatureString(b, view.Tone)
+	case "select":
+		pluginWriteOptionsSignature(b, view.Options)
+	case "text_input", "textarea", "number", "switch":
+		pluginAppendSignatureString(b, view.Label)
+		pluginAppendSignatureString(b, view.Placeholder)
+	case "table":
+		if len(view.Columns) == 0 && len(view.Rows) > 0 {
+			fmt.Fprintf(b, "r%d;", len(view.Rows[0]))
+		}
+		for _, column := range view.Columns {
+			pluginAppendSignatureString(b, column.Label)
+			fmt.Fprintf(b, "%g/%g/", column.Width, column.Grow)
+			pluginAppendSignatureString(b, column.Align)
+		}
+	}
+	b.WriteByte('[')
+	for _, child := range view.Children {
+		pluginWriteViewStructure(b, child, depth+1)
+	}
+	b.WriteByte(']')
+}
+
+func pluginWriteOptionsSignature(b *strings.Builder, options []pluginapi.Option) {
+	for _, option := range options {
+		pluginAppendSignatureString(b, option.Value)
+		pluginAppendSignatureString(b, option.Label)
+	}
+}
+
+func pluginIntRange(count int) []int {
+	if count <= 0 {
+		return nil
+	}
+	out := make([]int, count)
+	for i := range out {
+		out[i] = i
+	}
+	return out
+}
+
+func (s *pluginDockState) peekListItemAt(base []int, index int) (pluginapi.Item, bool) {
+	view := s.peekView(base)
+	if index < 0 || index >= len(view.Items) {
+		return pluginapi.Item{}, false
+	}
+	return view.Items[index], true
+}
+
+func (s *pluginDockState) currentListItemAt(base []int, index int) (pluginapi.Item, bool) {
+	view := s.currentView(base)
+	if index < 0 || index >= len(view.Items) {
+		return pluginapi.Item{}, false
+	}
+	return view.Items[index], true
+}
+
+func pluginListItemShape(item pluginapi.Item) string {
+	return fmt.Sprintf("action=%t;checked=%t;badge=%t;subtitle=%t;description=%t;fields=%d",
+		item.ActionID != "", item.Checked, item.Badge != "", item.Subtitle != "", item.Description != "", len(item.Fields))
+}
+
+func pluginListItemTitle(item pluginapi.Item) string {
+	if item.Title != "" {
+		return item.Title
+	}
+	return item.Value
+}
+
+func pluginDockLogLines(text string) []string {
+	lines := strings.Split(text, "\n")
+	if len(lines) > 300 {
+		lines = lines[len(lines)-300:]
+	}
+	return lines
+}
+
+func pluginReactiveBanner(text func() string, color func() s.Color, icon *ui.SVG, typ pluginTypography) ui.Element {
+	return ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+		s.Padding(8, 10), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(1),
+		s.Dynamic(func() s.Attr { return s.BorderColor(color()) })).Children(func() {
+		ui.Icon(icon).Style(iconStyle(13), s.NoShrink(true), s.Dynamic(func() s.Attr { return s.TextColor(color()) }))
+		ui.Text(text).Tooltip(text).Style(listGrowCellStyle(1, 0, typ.style(typ.meta)),
+			s.Dynamic(func() s.Attr { return s.TextColor(color()) })).TooltipTruncated()
+	})
+}
+
 type pluginSparkPoint struct {
 	X float32
 	Y float32
@@ -277,6 +430,7 @@ func (a *app) openPluginDock(sessionKey string, contribution application.PluginC
 			pluginName: contribution.PluginName, scope: contribution.Entry.Scope,
 			formControls: map[string]*pluginFormControl{},
 		}
+		state.ensureReactiveState()
 		a.plugins.docks[key] = state
 	}
 	state.entryID = contribution.Entry.ID
@@ -300,15 +454,18 @@ func (a *app) loadPluginDock(state *pluginDockState) {
 	if state == nil || state.loading {
 		return
 	}
+	state.ensureReactiveState()
 	if a.services == nil || a.services.Plugins == nil {
 		state.err = uiPluginDockError + uiPluginSessionUnavailable
-		a.pluginDockChanged()
+		state.syncReactiveState()
 		return
 	}
 	state.loading = true
 	state.err = ""
-	a.pluginDockChanged()
+	state.syncReactiveState()
+	seq := state.refreshSeq
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	state.cancelRequest = cancel
 	service := a.services.Plugins
 	pluginID, entryID := state.pluginID, state.entryID
 	session := a.pluginSessionForDock(state)
@@ -316,13 +473,14 @@ func (a *app) loadPluginDock(state *pluginDockState) {
 		response, err := service.Open(ctx, pluginID, entryID, session)
 		cancel()
 		a.onMain(func() {
-			if a.plugins.docks[state.key] != state {
+			if a.plugins.docks[state.key] != state || state.refreshSeq != seq {
 				return
 			}
+			state.cancelRequest = nil
 			state.loading = false
 			if err != nil {
 				state.err = uiPluginDockError + pluginErrorText("PLG-RPC", err)
-				a.pluginDockChanged()
+				state.syncReactiveState()
 				return
 			}
 			a.pluginDockReceiveResponse(state, response)
@@ -339,11 +497,10 @@ func (a *app) pluginDockReceiveResponse(state *pluginDockState, response plugina
 		state.loading = false
 		state.refreshing = false
 		state.err = uiPluginDockError + uiPluginManifestInvalid
-		a.pluginDockChanged()
+		state.syncReactiveState()
 		return
 	}
 	a.pluginDockApplyResponse(state, response)
-	a.pluginDockChanged()
 }
 
 func (a *app) closePluginDock(sessionKey string) {
@@ -367,6 +524,7 @@ func (a *app) pluginDockPanel(sessionKey, pluginID string) {
 	if state == nil {
 		return
 	}
+	state.ensureReactiveState()
 	typ := a.pluginTypography()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Surface)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Height(36),
@@ -378,9 +536,10 @@ func (a *app) pluginDockPanel(sessionKey, pluginID string) {
 			}
 			ui.Text(a.pluginDockPanelTitle(state)).Tooltip(a.pluginDockPanelTitle(state)).Style(listGrowCellStyle(1, 0,
 				typ.style(typ.control, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text)))).TooltipTruncated()
-			if state.refreshing && state.hasResponse {
-				ui.Text(uiPluginWaiting).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.NoShrink(true)))
-			}
+			ui.Text(uiPluginWaiting).Hidden(func() bool {
+				status := state.status.Get()
+				return !(status.refreshing && status.hasResponse)
+			}).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.NoShrink(true)))
 			ui.Button("").Label(uiPluginDockRefresh).Tooltip(uiPluginDockRefresh).Style(pluginDockIconButtonStyle()).OnClick(func() {
 				a.refreshPluginDock(state)
 			}).Children(func() { ui.Icon(iconRefresh).Style(iconStyle(13)) })
@@ -388,30 +547,43 @@ func (a *app) pluginDockPanel(sessionKey, pluginID string) {
 				a.closePluginDock(sessionKey)
 			}).Children(func() { ui.Icon(iconX).Style(iconStyle(13)) })
 		})
-		switch {
-		case state.loading && !state.hasResponse:
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(uiPluginDockLoading).Style(typ.style(typ.body, s.TextColor(s.Palette.TextMuted)))
-			})
-		case !state.hasResponse && state.err != "":
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Gap(10)).Children(func() {
-				pluginBanner(state.err, s.Palette.Danger, iconInfo, typ)
-				ui.Button(uiPluginRetry).Label(uiPluginRetry).OnClick(func() { a.loadPluginDock(state) })
-			})
-		case state.hasResponse:
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(8)).Children(func() {
-					if state.err != "" {
-						pluginBanner(state.err, s.Palette.Danger, iconInfo, typ)
-					}
-					a.pluginDockRenderView(state, state.response.View, "v", 0, false)
-				})
-			})
-		default:
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text(uiPluginDockLoading).Style(typ.style(typ.body, s.TextColor(s.Palette.TextMuted)))
-			})
-		}
+		a.pluginDockScrollContent(state, typ)
+		a.pluginDockEmptyState(state, typ)
+	})
+}
+
+func (a *app) pluginDockScrollContent(state *pluginDockState, typ pluginTypography) {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).TrackScroll(state.scroll).
+		Hidden(func() bool { return !state.status.Get().hasResponse }).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(8)).Children(func() {
+			pluginReactiveBanner(func() string { return state.status.Get().err }, func() s.Color {
+				return s.Palette.Danger
+			}, iconInfo, typ).Hidden(func() bool { return state.status.Get().err == "" })
+			ui.DynamicOnFunc(func() string {
+				return pluginViewStructureSignature(state.view.Get())
+			}, func(_ string) {
+				a.pluginDockRenderView(state, state.peekView(nil), "v", 0, false)
+			}, func(a, b string) bool { return a == b })
+		})
+	})
+}
+
+func (a *app) pluginDockEmptyState(state *pluginDockState, typ pluginTypography) {
+	errorVisible := func() bool {
+		status := state.status.Get()
+		return !status.loading && status.err != ""
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).
+		Hidden(func() bool { return state.status.Get().hasResponse }).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(uiPluginDockLoading).Style(typ.style(typ.body, s.TextColor(s.Palette.TextMuted)))
+		}).Hidden(errorVisible)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Gap(10)).Children(func() {
+			pluginReactiveBanner(func() string { return state.status.Get().err }, func() s.Color {
+				return s.Palette.Danger
+			}, iconInfo, typ)
+			ui.Button(uiPluginRetry).Label(uiPluginRetry).OnClick(func() { a.loadPluginDock(state) })
+		}).Hidden(func() bool { return !errorVisible() })
 	})
 }
 
@@ -554,7 +726,7 @@ func (a *app) sendPluginDockEvent(state *pluginDockState, event pluginapi.UIEven
 	state.refreshing = true
 	state.err = ""
 	state.paused = false
-	a.pluginDockChanged()
+	state.syncReactiveState()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	state.cancelRequest = cancel
 	seq := state.refreshSeq
@@ -573,6 +745,7 @@ func (a *app) sendPluginDockEvent(state *pluginDockState, event pluginapi.UIEven
 			state.cancelRequest = nil
 			if err != nil {
 				state.err = pluginErrorText("PLG-DOCK", err)
+				state.syncReactiveState()
 				if state.response.View.RefreshMs > 0 && !state.paused && a.pluginDockStateVisible(state) {
 					delay := time.Duration(state.response.View.RefreshMs) * time.Millisecond
 					if delay < 2*time.Second {
@@ -580,12 +753,12 @@ func (a *app) sendPluginDockEvent(state *pluginDockState, event pluginapi.UIEven
 					}
 					a.schedulePluginDockRefresh(state, delay)
 				}
-				a.pluginDockChanged()
 				return
 			}
 			if response.CloseOnOK {
 				state.err = ""
 				state.refreshing = false
+				state.syncReactiveState()
 				a.closePluginDock(state.key.sessionKey)
 				return
 			}
@@ -600,13 +773,13 @@ func (a *app) pluginDockAction(state *pluginDockState, actionID string, extra ma
 	}
 	if !pluginViewHasAction(state.response.View, actionID) {
 		state.err = uiPluginActionUnknown
-		a.pluginDockChanged()
+		state.syncReactiveState()
 		return
 	}
 	values, err := collectPluginFormValues(state)
 	if err != nil {
 		state.err = pluginErrorText("PLG-DOCK", err)
-		a.pluginDockChanged()
+		state.syncReactiveState()
 		return
 	}
 	payload := map[string]any{"actionId": actionID}
@@ -635,11 +808,9 @@ func (a *app) pluginDockRenderView(state *pluginDockState, view pluginapi.View, 
 	if state == nil || depth > pluginapi.MaxUIViewDepth {
 		return
 	}
+	loc := pluginViewPathIndices(path)
+	current := func() pluginapi.View { return state.currentView(loc) }
 	typ := a.pluginTypography()
-	label := view.Label
-	if label == "" {
-		label = view.Text
-	}
 	children := func(childInForm bool) {
 		for i, child := range view.Children {
 			a.pluginDockRenderView(state, child, fmt.Sprintf("%s/%d", path, i), depth+1, childInForm)
@@ -653,12 +824,19 @@ func (a *app) pluginDockRenderView(state *pluginDockState, view pluginapi.View, 
 				s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(7))
 		}
 		ui.Column().Style(s.Of(attrs...)).Children(func() {
-			if view.Type == "section" && label != "" {
-				ui.Text(label).Style(typ.style(typ.heading, s.FontWeight(s.Semibold), s.Wrap(true)))
+			if view.Type == "section" {
+				sectionLabel := func() string {
+					value := current()
+					if value.Label != "" {
+						return value.Label
+					}
+					return value.Text
+				}
+				ui.Text(sectionLabel).Hidden(func() bool { return sectionLabel() == "" }).
+					Style(typ.style(typ.heading, s.FontWeight(s.Semibold), s.Wrap(true)))
 			}
-			if view.Description != "" {
-				ui.Text(view.Description).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
-			}
+			ui.Text(func() string { return current().Description }).Hidden(func() bool { return current().Description == "" }).
+				Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
 			children(inForm || view.Type == "form")
 		})
 	case "row", "toolbar":
@@ -667,160 +845,222 @@ func (a *app) pluginDockRenderView(state *pluginDockState, view pluginapi.View, 
 		})
 	case "text", "badge":
 		if view.Type == "badge" {
-			color := pluginToneColor(view.Tone)
+			color := func() s.Color { return pluginToneColor(current().Tone) }
+			text := func() string { return current().Text }
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-				ui.Box().Style(dot(color))
-				ui.Text(view.Text).Tooltip(view.Text).Style(listGrowCellStyle(1, 0,
-					typ.style(typ.meta, s.FontWeight(s.Medium), s.TextColor(color)))).TooltipTruncated()
+				ui.Box().Style(s.Dynamic(func() s.Attr { return dot(color()) }))
+				ui.Text(text).Tooltip(text).Style(listGrowCellStyle(1, 0,
+					typ.style(typ.meta, s.FontWeight(s.Medium))), s.Dynamic(func() s.Attr { return s.TextColor(color()) })).TooltipTruncated()
 			})
 			return
 		}
-		if view.Label != "" && view.Text != "" && view.Label != view.Text {
-			ui.Text(view.Label).Style(typ.style(typ.meta, s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
-		}
-		text := view.Text
-		if text == "" {
-			text = view.Label
-		}
-		if text != "" {
-			ui.Text(text).Style(typ.style(typ.body, s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
-		}
-		if view.Hint != "" {
-			ui.Text(view.Hint).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
-		}
-	case "markdown":
-		a.pluginSafeMarkdown(state.pluginID, view.Text, typ)
-	case "code":
-		if view.Language != "" || view.Label != "" {
-			caption := view.Language
-			if caption == "" {
-				caption = view.Label
+		text := func() string {
+			value := current()
+			if value.Text != "" {
+				return value.Text
 			}
-			ui.Text(caption).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
+			return value.Label
 		}
+		ui.Text(func() string { return current().Label }).Hidden(func() bool {
+			value := current()
+			return !(value.Label != "" && value.Text != "" && value.Label != value.Text)
+		}).Style(typ.style(typ.meta, s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
+		ui.Text(text).Hidden(func() bool { return text() == "" }).
+			Style(typ.style(typ.body, s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
+		ui.Text(func() string { return current().Hint }).Hidden(func() bool { return current().Hint == "" }).
+			Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+	case "markdown":
+		a.pluginDockMarkdown(state, loc, typ)
+	case "code":
+		caption := func() string {
+			value := current()
+			if value.Language != "" {
+				return value.Language
+			}
+			return value.Label
+		}
+		ui.Text(caption).Hidden(func() bool { return caption() == "" }).
+			Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
 		ui.ScrollView().Style(s.Width(s.Fill), s.Padding(8), s.Background(s.Palette.Background),
 			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
-			ui.Text(view.Text).Style(typ.style(typ.meta, mono, s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
+			ui.Text(func() string { return current().Text }).Style(typ.style(typ.meta, mono, s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
 		})
 	case "log":
 		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180), s.Padding(8), s.Background(s.Palette.Background),
 			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
-			lines := strings.Split(view.Text, "\n")
-			if len(lines) > 300 {
-				lines = lines[len(lines)-300:]
-			}
+			lines := ui.NewMemoFunc(func() []string {
+				return pluginDockLogLines(current().Text)
+			}, func(a, b []string) bool { return slices.Equal(a, b) })
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				for _, line := range lines {
+				ui.For(func() []int { return pluginIntRange(len(lines.Get())) }, func(index int) int { return index }, func(index int) {
+					line := func() string {
+						all := lines.Get()
+						if index < len(all) {
+							return all[index]
+						}
+						return ""
+					}
 					ui.Text(line).Tooltip(line).Style(typ.style(typ.meta, mono, s.TextColor(s.Palette.Text), s.Wrap(true), s.MinWidth(0)))
-				}
+				})
 			})
 		})
 	case "list":
 		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6)).Children(func() {
-			if label != "" {
-				ui.Text(label).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
+			listLabel := func() string {
+				value := current()
+				if value.Label != "" {
+					return value.Label
+				}
+				return value.Text
 			}
-			for _, item := range view.Items {
-				item := item
-				a.pluginDockListItem(state, item, typ)
-			}
+			ui.Text(listLabel).Hidden(func() bool { return listLabel() == "" }).
+				Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
+			ui.For(func() []int { return pluginIntRange(len(state.currentView(loc).Items)) }, func(index int) int { return index }, func(index int) {
+				ui.DynamicOnFunc(func() string {
+					item, ok := state.currentListItemAt(loc, index)
+					if !ok {
+						return ""
+					}
+					return pluginListItemShape(item)
+				}, func(_ string) {
+					item, ok := state.peekListItemAt(loc, index)
+					if !ok {
+						return
+					}
+					a.pluginDockListItem(state, loc, index, item, typ)
+				}, func(a, b string) bool { return a == b })
+			})
 		})
 	case "table":
-		a.pluginDockTableView(state, view, typ)
+		a.pluginDockTableView(state, view, loc, typ)
 	case "status":
-		color := pluginToneColor(view.Tone)
-		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(8, 10),
-			s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(color)).Children(func() {
-			ui.Box().Style(dot(color))
-			text := view.Text
-			if text == "" {
-				text = view.Label
+		color := func() s.Color { return pluginToneColor(current().Tone) }
+		text := func() string {
+			value := current()
+			if value.Text != "" {
+				return value.Text
 			}
-			ui.Text(text).Tooltip(text).Style(listGrowCellStyle(1, 0,
-				typ.style(typ.body, s.TextColor(color)))).TooltipTruncated()
+			return value.Label
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(8, 10),
+			s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(1),
+			s.Dynamic(func() s.Attr { return s.BorderColor(color()) })).Children(func() {
+			ui.Box().Style(s.Dynamic(func() s.Attr { return dot(color()) }))
+			ui.Text(text).Tooltip(text).Style(listGrowCellStyle(1, 0, typ.style(typ.body)),
+				s.Dynamic(func() s.Attr { return s.TextColor(color()) })).TooltipTruncated()
 		})
 	case "progress":
-		value := view.Progress
-		if view.Total > 0 {
-			value = view.Progress / view.Total * 100
+		label := func() string {
+			value := current()
+			if value.Label != "" {
+				return value.Label
+			}
+			return value.Text
 		}
-		value = max(0, min(100, value)) / 100
+		progressValue := func() float64 {
+			value := current()
+			percent := value.Progress
+			if value.Total > 0 {
+				percent = value.Progress / value.Total * 100
+			}
+			return max(0, min(100, percent)) / 100
+		}
+		description := func() string { return current().Description }
 		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-			if label != "" {
-				ui.Text(label).Style(typ.style(typ.meta, s.TextColor(s.Palette.Text)))
-			}
-			ui.ProgressBar(float32(value))
-			if view.Description != "" {
-				ui.Text(view.Description).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
-			}
-			if len(view.Values) >= 2 {
-				trendLabel := uiPluginTrend
-				if label != "" {
-					trendLabel = label + " · " + uiPluginTrend
+			ui.Text(label).Hidden(func() bool { return label() == "" }).
+				Style(typ.style(typ.meta, s.TextColor(s.Palette.Text)))
+			ui.ProgressBar(progressValue)
+			ui.Text(description).Hidden(func() bool { return description() == "" }).
+				Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
+			trendLabel := func() string {
+				if labelText := label(); labelText != "" {
+					return labelText + " · " + uiPluginTrend
 				}
-				trendColor := pluginToneColor(view.Tone)
-				if strings.TrimSpace(view.Tone) == "" {
-					trendColor = s.Palette.Accent
-				}
-				trendValues := append([]float64(nil), view.Values...)
-				ui.Box().Label(trendLabel).Tooltip(trendLabel).Style(s.Width(s.Fill), s.Height(26),
-					s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(4)).
-					Draw(func(p *ui.Painter, r ui.Rect) {
-						points := pluginSparklinePoints(trendValues, r.W-4, r.H-6)
-						if len(points) < 2 {
-							return
-						}
-						for i := 1; i < len(points); i++ {
-							p.Line(r.X+2+points[i-1].X, r.Y+3+points[i-1].Y, r.X+2+points[i].X, r.Y+3+points[i].Y, 1.5, trendColor)
-						}
-					})
+				return uiPluginTrend
 			}
+			trend := ui.Box().Label(trendLabel).Tooltip(trendLabel).
+				Hidden(func() bool { return len(current().Values) < 2 }).
+				Style(s.Width(s.Fill), s.Height(26), s.Background(s.Palette.Background),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(4))
+			trend.Draw(func(p *ui.Painter, r ui.Rect) {
+				value := state.peekView(loc)
+				points := pluginSparklinePoints(value.Values, r.W-4, r.H-6)
+				if len(points) < 2 {
+					return
+				}
+				color := pluginDockTrendColor(value.Tone)
+				for i := 1; i < len(points); i++ {
+					p.Line(r.X+2+points[i-1].X, r.Y+3+points[i-1].Y, r.X+2+points[i].X, r.Y+3+points[i].Y, 1.5, color)
+				}
+			})
+			ui.Effect(func() {
+				_ = state.view.Get()
+				trend.Repaint()
+			})
 		})
 	case "text_input", "textarea", "select", "switch", "number":
 		ctrl := a.pluginDockFormControl(state, path, view)
-		a.pluginDockFormField(ctrl, view, typ)
+		a.pluginDockFormField(state, ctrl, view, path, typ)
 	case "button":
-		disabled := view.Disabled
-		actionID := view.ActionID
-		methodAction := false
-		if actionID == "" {
-			actionID = view.Method
-			methodAction = actionID != ""
-		}
+		buttonLabel := func() string { return current().Label }
 		var button ui.Element
 		if view.Tone == "primary" {
-			button = ui.PrimaryButton(view.Label)
+			button = ui.PrimaryButton(buttonLabel)
 		} else {
-			button = ui.Button(view.Label)
+			button = ui.Button(buttonLabel)
 		}
-		button = button.Label(view.Label).Tooltip(pluginViewTooltip(view)).Disabled(disabled)
+		button = button.Label(buttonLabel).Tooltip(func() string { return pluginViewTooltip(current()) }).
+			Disabled(func() bool { return current().Disabled })
 		if view.Tone == "danger" {
 			button = button.Style(s.Of(s.Background(s.Palette.Danger), s.BorderWidth(0), s.TextColor(a.appTokens().OnDanger)))
 		}
 		button.OnClick(func() {
+			value := current()
+			actionID := value.ActionID
+			methodAction := false
+			if actionID == "" {
+				actionID = value.Method
+				methodAction = actionID != ""
+			}
+			if actionID == "" {
+				return
+			}
 			if methodAction {
 				a.sendPluginDockEvent(state, pluginapi.UIEvent{
 					EventID: fmt.Sprintf("pevt-%d", time.Now().UnixNano()),
-					Kind:    "action", Action: actionID, Value: append(json.RawMessage(nil), view.MethodArgs...),
+					Kind:    "action", Action: actionID, Value: append(json.RawMessage(nil), value.MethodArgs...),
 				})
 				return
 			}
 			a.pluginDockAction(state, actionID, nil)
 		})
 	case "empty":
-		ui.Column().Style(s.Width(s.Fill), s.Padding(18), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-			text := view.Text
-			if text == "" {
-				text = view.Label
+		text := func() string {
+			value := current()
+			if value.Text != "" {
+				return value.Text
 			}
+			return value.Label
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Padding(18), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
 			ui.Text(text).Style(typ.style(typ.body, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
 		})
 	case "banner", "error":
-		color := pluginToneColor(view.Tone)
-		if view.Type == "error" {
-			color = s.Palette.Danger
+		text := func() string {
+			value := current()
+			if value.Label != "" {
+				return value.Label
+			}
+			return value.Text
 		}
-		pluginBanner(label, color, iconInfo, typ)
+		color := func() s.Color {
+			value := current()
+			if value.Type == "error" {
+				return s.Palette.Danger
+			}
+			return pluginToneColor(value.Tone)
+		}
+		pluginReactiveBanner(text, color, iconInfo, typ).Hidden(func() bool { return strings.TrimSpace(text()) == "" })
 	default:
 		pluginBanner(uiPluginManifestInvalid, s.Palette.Danger, iconInfo, typ)
 	}
@@ -848,43 +1088,53 @@ func pluginToneColor(tone string) s.Color {
 	}
 }
 
-func (a *app) pluginDockListItem(state *pluginDockState, item pluginapi.Item, typ pluginTypography) {
-	runAction := func() {
-		if item.ActionID == "" || item.Disabled {
-			return
+func (a *app) pluginDockListItem(state *pluginDockState, listLoc []int, index int, item pluginapi.Item, typ pluginTypography) {
+	currentItem := func() pluginapi.Item {
+		value, ok := state.currentListItemAt(listLoc, index)
+		if !ok {
+			return pluginapi.Item{}
 		}
-		a.pluginDockAction(state, item.ActionID, map[string]any{"itemId": item.ID})
+		return value
 	}
+	title := func() string { return pluginListItemTitle(currentItem()) }
 	content := func() {
 		ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
 			if item.Checked {
 				ui.Box().Style(dot(s.Palette.Success))
 			}
-			title := item.Title
-			if title == "" {
-				title = item.Value
-			}
 			ui.Text(title).Tooltip(title).Style(listGrowCellStyle(1, 0,
 				typ.style(typ.body, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text)))).TooltipTruncated()
 			if item.Badge != "" {
-				color := pluginToneColor(item.Tone)
-				ui.Text(item.Badge).Tooltip(item.Badge).Style(listFixedCellStyle(78,
-					typ.style(typ.meta, s.TextColor(color)))).TooltipTruncated()
+				badge := func() string { return currentItem().Badge }
+				ui.Text(badge).Tooltip(badge).Style(listFixedCellStyle(78, typ.style(typ.meta)),
+					s.Dynamic(func() s.Attr { return s.TextColor(pluginToneColor(currentItem().Tone)) })).TooltipTruncated()
 			}
 		})
 		if item.Subtitle != "" {
-			ui.Text(item.Subtitle).Tooltip(item.Subtitle).Style(listGrowCellStyle(1, 0,
+			subtitle := func() string { return currentItem().Subtitle }
+			ui.Text(subtitle).Tooltip(subtitle).Style(listGrowCellStyle(1, 0,
 				typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
 		}
 		if item.Description != "" {
-			ui.Text(item.Description).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+			description := func() string { return currentItem().Description }
+			ui.Text(description).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
 		}
 		if len(item.Fields) > 0 {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				for _, field := range item.Fields {
+				for fieldIndex := range item.Fields {
+					fieldIndex := fieldIndex
+					field := func() pluginapi.ItemField {
+						value := currentItem()
+						if fieldIndex < len(value.Fields) {
+							return value.Fields[fieldIndex]
+						}
+						return pluginapi.ItemField{}
+					}
 					ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
-						ui.Text(field.Label).Style(listFixedCellStyle(92, typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).Tooltip(field.Label)
-						ui.Text(field.Value).Tooltip(field.Value).Style(listGrowCellStyle(1, 0,
+						fieldLabel := func() string { return field().Label }
+						fieldValue := func() string { return field().Value }
+						ui.Text(fieldLabel).Style(listFixedCellStyle(92, typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).Tooltip(fieldLabel)
+						ui.Text(fieldValue).Tooltip(fieldValue).Style(listGrowCellStyle(1, 0,
 							typ.style(typ.meta, s.TextColor(s.Palette.Text)))).TooltipTruncated()
 					})
 				}
@@ -892,11 +1142,17 @@ func (a *app) pluginDockListItem(state *pluginDockState, item pluginapi.Item, ty
 		}
 	}
 	if item.ActionID != "" {
-		ui.Button("").Label(item.Title).Tooltip(item.Title).Disabled(item.Disabled).Style(s.Of(
+		ui.Button("").Label(title).Tooltip(title).Disabled(func() bool { return currentItem().Disabled }).Style(s.Of(
 			s.Width(s.Fill), s.Padding(8, 10), s.Gap(4), s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.Start),
 			s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
-		)).OnClick(runAction).Children(func() { content() })
+		)).OnClick(func() {
+			value := currentItem()
+			if value.ActionID == "" || value.Disabled {
+				return
+			}
+			a.pluginDockAction(state, value.ActionID, map[string]any{"itemId": value.ID})
+		}).Children(func() { content() })
 		return
 	}
 	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8, 10), s.Gap(3),
@@ -905,10 +1161,10 @@ func (a *app) pluginDockListItem(state *pluginDockState, item pluginapi.Item, ty
 	})
 }
 
-func (a *app) pluginDockTableView(state *pluginDockState, view pluginapi.View, typ pluginTypography) {
-	if label := view.Label; label != "" {
-		ui.Text(label).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
-	}
+func (a *app) pluginDockTableView(state *pluginDockState, view pluginapi.View, loc []int, typ pluginTypography) {
+	label := func() string { return state.currentView(loc).Label }
+	ui.Text(label).Hidden(func() bool { return label() == "" }).
+		Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
 	columns := view.Columns
 	if len(columns) == 0 {
 		if len(view.Rows) == 0 {
@@ -930,7 +1186,14 @@ func (a *app) pluginDockTableView(state *pluginDockState, view pluginapi.View, t
 	}
 	minWidth := fixedTotal + float32(growCount)*80
 	tableWidth := func() float32 {
-		width := a.effectiveFilePanelWidth() - 28
+		panelWidth := a.filePanelW.Peek()
+		if panelWidth < 280 {
+			panelWidth = 280
+		}
+		if panelWidth > 720 {
+			panelWidth = 720
+		}
+		width := panelWidth - 28
 		if tableMinWidth := minWidth; width < tableMinWidth {
 			width = tableMinWidth
 		}
@@ -939,7 +1202,7 @@ func (a *app) pluginDockTableView(state *pluginDockState, view pluginapi.View, t
 		}
 		return width
 	}
-	cell := func(col pluginapi.Column, text string, header bool) {
+	cell := func(col pluginapi.Column, text func() string, header bool) {
 		size := typ.meta
 		weight := s.Regular
 		if header {
@@ -966,20 +1229,27 @@ func (a *app) pluginDockTableView(state *pluginDockState, view pluginapi.View, t
 				s.Padding(5, 8), s.Background(s.Palette.Background), s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border))).Children(func() {
 				for _, col := range columns {
-					cell(col, col.Label, true)
+					col := col
+					cell(col, func() string { return col.Label }, true)
 				}
 			})
-			for _, row := range view.Rows {
-				row := row
+			ui.For(func() []int {
+				return pluginIntRange(len(state.currentView(loc).Rows))
+			}, func(index int) int { return index }, func(rowIndex int) {
 				ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 					s.Padding(5, 8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))).Children(func() {
-					for i, value := range row {
-						if i < len(columns) {
-							cell(columns[i], value, false)
+					for colIndex, col := range columns {
+						value := func() string {
+							current := state.currentView(loc)
+							if rowIndex < len(current.Rows) && colIndex < len(current.Rows[rowIndex]) {
+								return current.Rows[rowIndex][colIndex]
+							}
+							return ""
 						}
+						cell(col, value, false)
 					}
 				})
-			}
+			})
 		})
 	})
 }
@@ -1025,7 +1295,9 @@ func pluginSelectHasValue(options []pluginapi.Option, value string) bool {
 	return false
 }
 
-func (a *app) pluginDockFormField(ctrl *pluginFormControl, view pluginapi.View, typ pluginTypography) {
+func (a *app) pluginDockFormField(state *pluginDockState, ctrl *pluginFormControl, view pluginapi.View, path string, typ pluginTypography) {
+	loc := pluginViewPathIndices(path)
+	disabled := func() bool { return state.currentView(loc).Disabled }
 	label := view.Label
 	if label == "" {
 		label = view.ID
@@ -1038,13 +1310,10 @@ func (a *app) pluginDockFormField(ctrl *pluginFormControl, view pluginapi.View, 
 	}
 	switch ctrl.kind {
 	case "switch":
-		ui.Switch(ctrl.boolean, label).Label(label).Disabled(view.Disabled)
+		ui.Switch(ctrl.boolean, label).Label(label).Disabled(disabled)
 	case "textarea":
-		field := ui.TextArea(ctrl.text).Lines(2, 6).Placeholder(view.Placeholder).Label(label).
-			Style(s.Width(s.Fill), s.MinHeight(54))
-		if view.Disabled {
-			field = field.Disabled(true)
-		}
+		ui.TextArea(ctrl.text).Lines(2, 6).Placeholder(view.Placeholder).Label(label).
+			Style(s.Width(s.Fill), s.MinHeight(54)).Disabled(disabled)
 	case "select":
 		values := make([]string, 0, len(ctrl.selectOptions))
 		labels := map[string]string{}
@@ -1052,7 +1321,7 @@ func (a *app) pluginDockFormField(ctrl *pluginFormControl, view pluginapi.View, 
 			values = append(values, option.Value)
 			labels[option.Value] = option.Label
 		}
-		field := ui.SelectNamed(ctrl.text, values, func(value string) string {
+		ui.SelectNamed(ctrl.text, values, func(value string) string {
 			if value == "" {
 				return uiPluginSelectPlaceholder
 			}
@@ -1060,24 +1329,50 @@ func (a *app) pluginDockFormField(ctrl *pluginFormControl, view pluginapi.View, 
 				return label
 			}
 			return value
-		}).Label(label).Style(s.Width(s.Fill), s.Height(30))
-		if view.Disabled {
-			field = field.Disabled(true)
-		}
+		}).Label(label).Style(s.Width(s.Fill), s.Height(30)).Disabled(disabled)
 	default:
-		input := ui.TextInput(ctrl.text).Label(label).Placeholder(view.Placeholder)
-		input.Style(s.Width(s.Fill), s.Height(30))
-		if view.Disabled {
-			input.Disabled(true)
-		}
+		ui.TextInput(ctrl.text).Placeholder(view.Placeholder).Label(label).
+			Style(s.Width(s.Fill), s.Height(30)).Disabled(disabled)
 	}
-	if view.Description != "" || view.Hint != "" {
-		text := view.Description
-		if text == "" {
-			text = view.Hint
+	text := func() string {
+		value := state.currentView(loc)
+		if value.Description != "" {
+			return value.Description
 		}
-		ui.Text(text).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+		return value.Hint
 	}
+	ui.Text(text).Hidden(func() bool { return text() == "" }).
+		Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+}
+
+func pluginDockTrendColor(tone string) s.Color {
+	if strings.TrimSpace(tone) == "" {
+		return s.Palette.Accent
+	}
+	return pluginToneColor(tone)
+}
+
+func (a *app) pluginDockMarkdown(state *pluginDockState, loc []int, typ pluginTypography) {
+	theme := markdown.DefaultTheme(a.theme())
+	theme.Font = typ.family
+	theme.FontSize = typ.meta
+	theme.CodeFont = monoFontFamily
+	options := &markdown.Options{
+		Theme: theme, PreserveLineBreaks: true,
+		OnLink: func(dest string) bool {
+			if strings.HasPrefix(dest, "#") {
+				return false
+			}
+			a.openPluginLink(state.pluginID, dest)
+			return true
+		},
+	}
+	ui.ScrollView().Style(s.Width(s.Fill), s.Padding(8), s.Radius(6), s.Background(s.Palette.Background),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+		markdown.View(func() string {
+			return pluginTrimMarkdown(state.currentView(loc).Text)
+		}, options)
+	})
 }
 
 func collectPluginFormValues(state *pluginDockState) (map[string]any, error) {

@@ -3,8 +3,8 @@
   "apiVersion": "mterm.plugin/v1",
   "id": "io.github.xuthus5.mterm.plugins.k8s",
   "name": "Kubernetes",
-  "version": "0.1.0",
-  "description": "Read-only Kubernetes operations panel with explicit kubeconfig/context selection, RBAC-aware namespaces, paginated resource views, details and bounded Pod logs.",
+  "version": "0.2.0",
+  "description": "Read-only Kubernetes operations for the current SSH session through remote kubectl: contexts, RBAC-aware namespaces, resources, details and bounded Pod logs. Local shell sessions can select an explicit kubeconfig.",
   "publisher": "mterm",
   "license": "MIT",
   "homepage": "https://github.com/xuthus5/mterm",
@@ -15,7 +15,7 @@
     "activation": "lazy",
     "healthTimeoutMs": 4000
   },
-  "permissions": ["files:selected-read", "network"],
+  "permissions": ["files:selected-read", "network", "session:context", "session:k8s-read"],
   "entries": [
     {
       "id": "kubernetes",
@@ -23,7 +23,7 @@
       "label": "Kubernetes",
       "icon": "assets/kubernetes.svg",
       "surface": "session.dock",
-      "scope": "application",
+      "scope": "current-session",
       "priority": 110
     }
   ],
@@ -41,6 +41,6 @@
   "resources": {
     "maxLogBytes": 262144,
     "maxInflight": 8,
-    "requestTimeoutMs": 20000
+    "requestTimeoutMs": 30000
   }
 }

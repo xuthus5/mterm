@@ -32,6 +32,7 @@ func (m *Manager) loadHostSettings() {
 			m.globalUpdate = settings
 		}
 	}
+	m.loadCenterSettings()
 }
 
 func (m *Manager) saveUserSources() error {

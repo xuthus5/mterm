@@ -43,6 +43,12 @@ func (typ pluginTypography) style(size float32, attrs ...s.Attr) s.Attr {
 
 func (a *app) pluginCenterWindowView() {
 	ui.Shortcut(0, ui.KeyEscape, a.pluginCenterEscape)
+	ui.Watch(a.plugins.proxyInput.Get, func(value, _ string) {
+		if a.plugins == nil {
+			return
+		}
+		a.plugins.proxyDirty.Set(value != a.plugins.centerSettings.Peek().ProxyURL)
+	})
 	ui.Dynamic(func() {
 		a.appTheme.Get()
 		a.dark.Get()
@@ -66,8 +72,10 @@ func (a *app) pluginCenterWindowView() {
 						a.pluginMarketPage()
 					case 1:
 						a.pluginInstalledPage()
-					default:
+					case 2:
 						a.pluginUpdatesPage()
+					default:
+						a.pluginCenterSettingsPage()
 					}
 				})
 			})
@@ -137,11 +145,12 @@ func (a *app) pluginCenterSidebar() {
 			a.plugins.catalog.Get()
 			a.plugins.updates.Get()
 			a.plugins.revision.Get()
-			labels := []string{uiPluginMarketTab, uiPluginInstalledTab, uiPluginUpdatesTab}
+			labels := []string{uiPluginMarketTab, uiPluginInstalledTab, uiPluginUpdatesTab, uiPluginSettingsTab}
 			counts := []int{
 				len(a.plugins.catalog.Peek().Entries),
 				len(a.plugins.statuses.Peek()),
 				a.pluginUpdateAttentionCount(),
+				0,
 			}
 			for i, label := range labels {
 				i, label := i, label
@@ -399,12 +408,55 @@ func (a *app) pluginMarketDetail(entry plugin.CatalogEntry) {
 			pluginBanner(uiPluginStatusUnavailable, s.Palette.Warning, iconInfo, typ)
 			ui.Button(uiPluginInstall).Label(uiPluginInstall).Tooltip(uiPluginStatusUnavailable).Disabled(true)
 		} else {
-			ui.Button(uiPluginInstall).Label(uiPluginInstall).Tooltip(uiPluginInstall).Style(s.Of(
-				s.Height(32), s.Padding(0, 16), s.Radius(6), s.Background(s.Palette.Accent),
-				s.BorderWidth(0), s.TextColor(s.Palette.AccentText), s.Cursor(s.CursorPointer),
+			ui.PrimaryButton(uiPluginInstall).Label(uiPluginInstall).Tooltip(uiPluginInstall).Style(s.Of(
+				s.Height(32), s.Padding(0, 16), s.Radius(6), s.FontSize(typ.body),
 			)).OnClick(func() { a.openPluginInstallConsentForCatalog(entry) })
 		}
 	})
+}
+
+func (a *app) pluginCenterSettingsPage() {
+	typ := a.pluginTypography()
+	ui.Dynamic(func() {
+		settings := a.plugins.centerSettings.Get()
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0), s.Gap(16)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(uiPluginSettingsTitle).Style(typ.style(typ.title, s.FontWeight(s.Semibold), s.Wrap(true)))
+					ui.Text(uiPluginSettingsDescription).Style(typ.style(typ.body, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+				})
+				ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Background(s.Palette.Surface),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10)).Children(func() {
+					ui.Text(uiPluginProxySectionTitle).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
+					ui.Text(uiPluginProxySectionDescription).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+					ui.Text(uiPluginProxyURLLabel).Style(typ.style(typ.meta, s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted)))
+					ui.TextInput(a.plugins.proxyInput).Placeholder(uiPluginProxyURLPlaceholder).
+						OnSubmit(func() { a.savePluginProxy(a.plugins.proxyInput.Peek()) }).Label(uiPluginProxyURLLabel).
+						Style(s.Width(s.Fill), s.Height(34))
+					pluginMetadataRow(uiPluginProxyCurrent, pluginProxyStatusText(settings.ProxyURL), typ)
+					ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+						ui.Button(uiPluginProxyClear).Label(uiPluginProxyClear).Tooltip(uiPluginProxyClear).Disabled(func() bool {
+							return settings.ProxyURL == "" || a.plugins.busy.Peek() != ""
+						}).OnClick(func() { a.savePluginProxy("") })
+						ui.PrimaryButton(uiPluginSave).Label(uiPluginSave).Tooltip(uiPluginSave).Disabled(func() bool {
+							return a.plugins.busy.Peek() != ""
+						}).OnClick(func() { a.savePluginProxy(a.plugins.proxyInput.Peek()) })
+					})
+					ui.Text(uiPluginProxyCredentialsNote).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+				})
+			})
+		})
+	})
+}
+
+func pluginProxyStatusText(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return uiPluginProxySystem
+	}
+	if redacted := plugin.RedactProxyURL(raw); redacted != "" {
+		return fmt.Sprintf(uiPluginProxyActive, redacted)
+	}
+	return uiPluginProxySystem
 }
 
 func pluginCatalogSignatureStatus(entry plugin.CatalogEntry) string {
@@ -890,13 +942,7 @@ func (a *app) pluginUpdateSummary(item plugin.Installation, update application.P
 }
 
 func (a *app) pluginSafeMarkdown(pluginID, text string, typ pluginTypography) {
-	if len(text) > 16<<10 {
-		cut := 16 << 10
-		for cut > 0 && !utf8.RuneStart(text[cut]) {
-			cut--
-		}
-		text = text[:cut] + "…"
-	}
+	text = pluginTrimMarkdown(text)
 	theme := markdown.DefaultTheme(a.theme())
 	theme.Font = typ.family
 	theme.FontSize = typ.meta
@@ -915,6 +961,17 @@ func (a *app) pluginSafeMarkdown(pluginID, text string, typ pluginTypography) {
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
 		markdown.View(text, options)
 	})
+}
+
+func pluginTrimMarkdown(text string) string {
+	if len(text) > 16<<10 {
+		cut := 16 << 10
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "…"
+	}
+	return text
 }
 
 func (a *app) filteredPluginCatalog() []plugin.CatalogEntry {

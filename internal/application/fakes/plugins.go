@@ -21,6 +21,7 @@ type PluginManager struct {
 	CatalogData application.PluginCatalog
 	Updates     []application.PluginUpdateStatus
 	Global      application.PluginUpdateSettings
+	Center      application.PluginCenterSettings
 	Configs     map[string]json.RawMessage
 	Icons       map[string][]byte
 	Closed      bool
@@ -48,6 +49,7 @@ type PluginManager struct {
 	SetAutomaticChecksFn  func(context.Context, string, bool) error
 	SetAutomaticInstallFn func(context.Context, string, bool) error
 	SetGlobalSettingsFn   func(context.Context, application.PluginUpdateSettings) error
+	SetCenterSettingsFn   func(context.Context, application.PluginCenterSettings) error
 
 	Calls []string
 }
@@ -372,6 +374,23 @@ func (f *PluginManager) SetGlobalUpdateSettings(ctx context.Context, settings ap
 	}
 	f.mu.Lock()
 	f.Global = settings
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *PluginManager) PluginCenterSettings() application.PluginCenterSettings {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Center
+}
+
+func (f *PluginManager) SetPluginCenterSettings(ctx context.Context, settings application.PluginCenterSettings) error {
+	f.record("plugin-center-settings")
+	if f.SetCenterSettingsFn != nil {
+		return f.SetCenterSettingsFn(ctx, settings)
+	}
+	f.mu.Lock()
+	f.Center = settings
 	f.mu.Unlock()
 	return nil
 }
