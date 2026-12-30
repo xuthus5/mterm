@@ -137,16 +137,11 @@ Subsystem sftp internal-sftp
 	if historyEnabled {
 		inputs = []string{
 			"# ignored comment\r",
-			"ec\tMTERM_E2E_OK\r",
-			"ec\tMTERM_SECOND_OK\r",
+			"/bin/ec\tMTERM_E2E_OK\r",
+			"/bin/ec\tMTERM_SECOND_OK\r",
 			"if true; then\r",
 			"expr 20 + 22\r",
 			"fi\r",
-		}
-	}
-	for _, input := range inputs {
-		if _, err := conn.Write([]byte(input)); err != nil {
-			t.Fatal(err)
 		}
 	}
 	prefix := string(shellhistory.MarkerPrefix(historyToken))
@@ -157,13 +152,19 @@ Subsystem sftp internal-sftp
 		return strings.Contains(got, "42") && len(extractBashCommands(got, prefix)) >= 3
 	}
 	output := make(chan string, 1)
+	ready := make(chan struct{}, 1)
 	go func() {
 		var got strings.Builder
 		buf := make([]byte, 4096)
+		readySent := false
 		for !shellDone(got.String()) {
 			n, err := conn.Read(buf)
 			if n > 0 {
 				got.Write(buf[:n])
+				if historyEnabled && !readySent && strings.Contains(got.String(), "\x1b[?2004h") {
+					readySent = true
+					ready <- struct{}{}
+				}
 			}
 			if err != nil {
 				output <- got.String()
@@ -172,6 +173,18 @@ Subsystem sftp internal-sftp
 		}
 		output <- got.String()
 	}()
+	if historyEnabled {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("shell did not become ready; sshd log:\n%s", logs.String())
+		}
+	}
+	for _, input := range inputs {
+		if _, err := conn.Write([]byte(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	select {
 	case got := <-output:
 		if !shellDone(got) {
@@ -180,8 +193,8 @@ Subsystem sftp internal-sftp
 		if historyEnabled {
 			gotCommands := extractBashCommands(got, prefix)
 			wantCommands := []string{
-				"echo MTERM_E2E_OK",
-				"echo MTERM_SECOND_OK",
+				"/bin/echo MTERM_E2E_OK",
+				"/bin/echo MTERM_SECOND_OK",
 				"if true; then\nexpr 20 + 22\nfi",
 			}
 			if !reflect.DeepEqual(gotCommands, wantCommands) {
