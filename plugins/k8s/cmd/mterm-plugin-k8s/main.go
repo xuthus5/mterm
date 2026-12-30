@@ -48,6 +48,7 @@ func run() int {
 	service := pluginimpl.NewServiceWithRemote(manager, func(sessionKey string) cluster.RemoteSource {
 		return cluster.NewHostRemoteSource(host, sessionKey)
 	})
+	service.SetTerminalInserter(cluster.NewHostTerminalInserter(host))
 	defer service.Close()
 	return serveRPCWithHost(service, os.Stdin, host)
 }

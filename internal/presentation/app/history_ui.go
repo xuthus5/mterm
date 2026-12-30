@@ -16,7 +16,7 @@ func (a *app) openHistory() {
 		ui.Current().Toast(uiT338)
 		return
 	}
-	if a.historyDockOpen[key] && a.sessionDockMode[key] == "history" {
+	if a.activeDockMode(key) == dockModeHistory {
 		a.closeHistoryDock(key)
 		return
 	}
@@ -27,27 +27,18 @@ func (a *app) showHistoryDock(key string) {
 	if a == nil || key == "" {
 		return
 	}
-	a.pluginPauseDock(key)
+	if a.activeDockMode(key) != dockModeHistory {
+		a.pluginPauseDock(key)
+	}
 	a.historyDockOpen[key] = true
-	a.sessionDockMode[key] = "history"
+	a.pushDockMode(key, dockModeHistory)
 	a.refreshHistoryForKey(key)
 	a.touchFilePanelLayout()
 }
 
 func (a *app) closeHistoryDock(key string) {
-	delete(a.historyDockOpen, key)
-	if a.sessionDockMode[key] == "history" {
-		switch {
-		case a.aiDockOpen[key] && a.aiAssistantEnabled():
-			a.sessionDockMode[key] = "ai"
-		case a.tunnelDockOpen[key]:
-			a.sessionDockMode[key] = "tunnel"
-		case a.filePanelOpenForKey(key):
-			a.sessionDockMode[key] = "files"
-		default:
-			delete(a.sessionDockMode, key)
-		}
-	}
+	a.removeDockMode(key, dockModeHistory)
+	a.syncPluginDockActivity()
 	a.touchFilePanelLayout()
 }
 
@@ -117,7 +108,6 @@ func (a *app) historyPanel(key string) {
 			ui.Text(fmt.Sprintf("%d", len(entries))).Style(listFixedCellStyle(34, s.FontSize(10),
 				s.TextColor(s.Palette.TextMuted), s.TextAlign(s.End)))
 			a.smallIconButton(iconRefresh, uiT094, func() { a.refreshHistoryForKey(key) })
-			a.smallIconButton(iconX, uiT067, func() { a.closeHistoryDock(key) })
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Padding(5, 8), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {

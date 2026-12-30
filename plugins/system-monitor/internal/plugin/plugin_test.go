@@ -108,6 +108,29 @@ func hasText(view pluginapi.View, needle string) bool {
 	return false
 }
 
+func countViewType(view pluginapi.View, typ string) int {
+	count := 0
+	if view.Type == typ {
+		count++
+	}
+	for _, child := range view.Children {
+		count += countViewType(child, typ)
+	}
+	return count
+}
+
+func findViewByID(view pluginapi.View, id string) pluginapi.View {
+	if view.ID == id {
+		return view
+	}
+	for _, child := range view.Children {
+		if found := findViewByID(child, id); found.Type != "" {
+			return found
+		}
+	}
+	return pluginapi.View{}
+}
+
 func openView(t *testing.T, service *Service) pluginapi.UIResponse {
 	t.Helper()
 	response, err := service.HandleUI(context.Background(), pluginapi.UIRequest{Action: "open"})
@@ -136,13 +159,26 @@ func TestSystemMonitorMetricsAndUnits(t *testing.T) {
 		t.Fatalf("refresh/view = %d %q", response.View.RefreshMs, response.View.Type)
 	}
 	for _, want := range []string{
-		"prod-host-1", "linux · test-platform 1.0", "1d 1h 1m", "Total: 25.0%", "2 logical cores",
-		"Used 2.0 GiB / 8.0 GiB (25.0%)", "Swap 512.0 MiB / 1.0 GiB", "/ (ext4)", "2.0 KiB/s", "1.0 KiB/s", "eth0",
+		"prod-host-1", "linux · test-platform 1.0", "1d 1h 1m", "25.0%", "2 logical cores",
+		"Used 2.0 GiB / 8.0 GiB", "Swap 512.0 MiB / 1.0 GiB", "/", "ext4", "2.0 KiB/s", "1.0 KiB/s", "eth0",
 		"100.0 MiB", "400.0 MiB", "worker", "init",
 	} {
 		if !hasText(response.View, want) {
 			t.Fatalf("system monitor view missing %q: %v", want, viewTexts(response.View))
 		}
+	}
+	if got := countViewType(response.View, "stat"); got != 4 {
+		t.Fatalf("golden signal stat tiles = %d, want 4", got)
+	}
+	if got := countViewType(response.View, "chart"); got < 3 {
+		t.Fatalf("dashboard charts = %d, want at least 3", got)
+	}
+	if got := countViewType(response.View, "grid"); got < 2 {
+		t.Fatalf("dashboard grids = %d, want at least 2", got)
+	}
+	networkChart := findViewByID(response.View, "network-chart")
+	if len(networkChart.Series) != 2 || len(networkChart.Series[0].Values) != 1 || len(networkChart.Series[1].Values) != 1 {
+		t.Fatalf("network chart series = %+v", networkChart.Series)
 	}
 	if got := formatBytes(1536); got != "1.5 KiB" {
 		t.Fatalf("formatBytes(1536) = %q", got)
@@ -194,6 +230,72 @@ func TestSystemMonitorProcessPrivacyAndReadOnly(t *testing.T) {
 			t.Fatalf("system monitor exposed private process field %q", forbidden)
 		}
 	}
+}
+
+func TestSystemMonitorGoldenSignalsDashboard(t *testing.T) {
+	snapshot := baseSnapshot()
+	snapshot.CPU.TotalPercent = 92
+	snapshot.CPU.PerCore = []float64{10, 95, 50, 80}
+	snapshot.Memory.UsedBytes = 7 << 30
+	snapshot.Disks = append(snapshot.Disks, collector.DiskStats{Mountpoint: "/data", FSType: "xfs", TotalBytes: 1 << 30, UsedBytes: 990 << 20, FreeBytes: 34 << 20, UsedPercent: 96.7})
+	snapshot.Networks[0].ErrorsIn = 2
+	snapshot.LoadAvg = []float64{3.5, 2, 1}
+	service := NewService(&fakeCollector{snapshots: []collector.Snapshot{snapshot}})
+	response := openView(t, service)
+
+	banners := collectViewType(response.View, "banner")
+	if len(banners) != 1 || banners[0].Tone != "danger" || !strings.Contains(banners[0].Text, "Resource pressure") ||
+		!strings.Contains(banners[0].Text, "CPU 92.0%") || !strings.Contains(banners[0].Text, "/data 96.7%") {
+		t.Fatalf("pressure banner = %+v", banners)
+	}
+
+	stats := collectViewType(response.View, "stat")
+	tones := map[string]string{}
+	for _, stat := range stats {
+		tones[stat.Label] = stat.Tone
+	}
+	if tones["CPU"] != "danger" || tones["Memory"] != "warning" || tones["Disk"] != "danger" || tones["Network"] != "warning" {
+		t.Fatalf("golden signal tones = %+v", tones)
+	}
+	for _, stat := range stats {
+		if stat.Total > 0 && len(stat.Values) == 0 {
+			t.Fatalf("stat %q has progress but no trend values", stat.Label)
+		}
+	}
+	if charts := collectViewType(response.View, "chart"); len(charts) < 4 {
+		t.Fatalf("dashboard charts = %d, want CPU, load, memory and network", len(charts))
+	}
+	if cores := collectViewType(response.View, "progress"); len(cores) < 6 {
+		t.Fatalf("per-core + memory/swap progress bars = %d, want at least 6", len(cores))
+	}
+	diskList := findViewByID(response.View, "disk-list")
+	if len(diskList.Items) != 2 || diskList.Items[1].Badge != "96.7%" || diskList.Items[1].Tone != "danger" {
+		t.Fatalf("disk list = %+v", diskList.Items)
+	}
+	networkList := findViewByID(response.View, "network-list")
+	if len(networkList.Items) != 1 || networkList.Items[0].Tone != "warning" || !strings.Contains(networkList.Items[0].Badge, "issues") {
+		t.Fatalf("network list = %+v", networkList.Items)
+	}
+	if utilizationTone(69) != "success" || utilizationTone(70) != "warning" || utilizationTone(90) != "danger" {
+		t.Fatal("CPU utilization thresholds are not stable")
+	}
+	if memoryTone(75) != "warning" || memoryTone(90) != "danger" || diskTone(80) != "warning" || swapTone(60) != "warning" {
+		t.Fatal("memory/disk/swap thresholds are not stable")
+	}
+	if loadPressureTone(1.9, 2) != "success" || loadPressureTone(2.0, 2) != "warning" || loadPressureTone(3.0, 2) != "danger" {
+		t.Fatal("load pressure thresholds are not stable")
+	}
+}
+
+func collectViewType(view pluginapi.View, typ string) []pluginapi.View {
+	var out []pluginapi.View
+	if view.Type == typ {
+		out = append(out, view)
+	}
+	for _, child := range view.Children {
+		out = append(out, collectViewType(child, typ)...)
+	}
+	return out
 }
 
 func TestSystemMonitorSamplingPauseAndNoReentry(t *testing.T) {
@@ -269,11 +371,14 @@ func TestSystemMonitorBoundedHistoryNoTelemetry(t *testing.T) {
 	for i := 0; i < 120; i++ {
 		history.Add(float64(i), float64(i+1), float64(i+2), float64(i+3))
 	}
-	if len(history.CPU) != MaxHistoryPoints || len(history.Memory) != MaxHistoryPoints || len(history.NetRX) != MaxHistoryPoints || len(history.NetTX) != MaxHistoryPoints {
-		t.Fatalf("history lengths = %d %d %d %d", len(history.CPU), len(history.Memory), len(history.NetRX), len(history.NetTX))
+	if len(history.CPU) != MaxHistoryPoints || len(history.Memory) != MaxHistoryPoints || len(history.NetRX) != MaxHistoryPoints || len(history.NetTX) != MaxHistoryPoints || len(history.NetTotal) != MaxHistoryPoints {
+		t.Fatalf("history lengths = %d %d %d %d %d", len(history.CPU), len(history.Memory), len(history.NetRX), len(history.NetTX), len(history.NetTotal))
 	}
 	if history.CPU[0] != 60 || history.CPU[59] != 119 {
 		t.Fatalf("history window = %v ... %v", history.CPU[0], history.CPU[len(history.CPU)-1])
+	}
+	if history.NetTotal[0] != 125 || history.NetTotal[59] != 243 {
+		t.Fatalf("network total history = %v ... %v", history.NetTotal[0], history.NetTotal[len(history.NetTotal)-1])
 	}
 	fake := &fakeCollector{snapshots: []collector.Snapshot{baseSnapshot()}}
 	service := NewService(fake)
@@ -287,6 +392,15 @@ func TestSystemMonitorBoundedHistoryNoTelemetry(t *testing.T) {
 	for _, length := range historyLengths {
 		if length > MaxHistoryPoints {
 			t.Fatalf("live history exceeded bound: %v", historyLengths)
+		}
+	}
+	service.mu.Lock()
+	state = service.states["local"]
+	extended := []int{len(state.history.Load), len(state.history.Swap), len(state.history.Disk), len(state.history.NetTotal)}
+	service.mu.Unlock()
+	for _, length := range extended {
+		if length > MaxHistoryPoints {
+			t.Fatalf("extended live history exceeded bound: %v", extended)
 		}
 	}
 	if err := service.Close(); err != nil {
@@ -346,7 +460,7 @@ func TestSystemMonitorFakeCollectorSuite(t *testing.T) {
 	t.Run("metrics-and-units", func(t *testing.T) {
 		service := NewService(&fakeCollector{snapshots: []collector.Snapshot{baseSnapshot()}})
 		response := openView(t, service)
-		for _, want := range []string{"Total: 25.0%", "Used 2.0 GiB / 8.0 GiB", "/ (ext4)", "eth0", "2.0 KiB/s", "worker"} {
+		for _, want := range []string{"25.0%", "Used 2.0 GiB / 8.0 GiB", "ext4", "eth0", "2.0 KiB/s", "worker"} {
 			if !hasText(response.View, want) {
 				t.Fatalf("snapshot missing %q: %v", want, viewTexts(response.View))
 			}

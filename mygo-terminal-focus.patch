@@ -1,0 +1,240 @@
+diff --git a/docs/plugins/terminal.md b/docs/plugins/terminal.md
+index 74a7e1ca..84ab03c1 100644
+--- a/docs/plugins/terminal.md
++++ b/docs/plugins/terminal.md
+@@ -330,6 +330,8 @@ term, err := terminal.New(terminal.Options{
+   	}
+   },
+   ```
++- `OnFocus` runs on the main thread as the view takes or loses the
++  keyboard focus. It is not called when no view shows the terminal.
+ - `OnClear` sees the user's clear on the main thread, before the terminal
+   clears: `ClearScreen`, for `ActionClearScreen`'s keys and the context
+   menu's Clear. It reports whether it took the
+@@ -700,6 +702,9 @@ The terminal's methods are safe from any goroutine:
+   `RowMetrics` gives a row's height and the first row's distance from the
+   view's top, once a view drew it: with them, an app can draw over rows it
+   knows, or move between them, such as a shell's prompts.
++- `Focus` gives the view showing the terminal the keyboard focus, or asks
++  the next view that shows it to take the focus, so an app can return
++  typing to the program after a tab switch or a toolbar action.
+ - `SetFont` and `SetTheme` change the font and the colors; `SetFont` also
+   sets the size a zoom resets to, and drops the zoom. `SetCursorPainter`
+   changes `CursorPainter`, nil giving the cursor back to the view.
+diff --git a/plugins/terminal/focus_test.go b/plugins/terminal/focus_test.go
+new file mode 100644
+index 00000000..e735f8d0
+--- /dev/null
++++ b/plugins/terminal/focus_test.go
+@@ -0,0 +1,94 @@
++package terminal
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/egoist/mygo/style"
++	"github.com/egoist/mygo/ui"
++)
++
++func TestFocusCallbackAndMethod(t *testing.T) {
++	loadLib(t)
++	var got []bool
++	term, err := New(Options{
++		Conn:    newPipe(),
++		NoBlink: true,
++		OnFocus: func(focused bool) {
++			got = append(got, focused)
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++
++	term.Focus()
++	if len(got) != 0 {
++		t.Fatalf("OnFocus ran without a view: %v", got)
++	}
++
++	tt := newTester(func() {
++		ui.Column().Style(style.Of(style.Width(style.Fill), style.Height(style.Fill))).Children(func() {
++			View(term).Style(style.Of(style.Width(style.Fill), style.Height(120)))
++			ui.Button("Other").Style(style.Of(style.Height(30)))
++		})
++	}, 400, 200)
++	defer tt.Close()
++	if !tt.TextInputState().Active {
++		t.Fatal("pending Focus did not focus the mounted view")
++	}
++	if !slices.Equal(got, []bool{true}) {
++		t.Fatalf("focus callbacks after mount = %v, want [true]", got)
++	}
++
++	if err := tt.Focus("Other"); err != nil {
++		t.Fatal(err)
++	}
++	tt.Frame()
++	if tt.TextInputState().Active {
++		t.Fatal("terminal stayed focused after focusing the button")
++	}
++	if !slices.Equal(got, []bool{true, false}) {
++		t.Fatalf("focus callbacks after blur = %v, want [true false]", got)
++	}
++
++	term.Focus()
++	tt.Frame()
++	if !tt.TextInputState().Active {
++		t.Fatal("Focus did not refocus the mounted view")
++	}
++	if !slices.Equal(got, []bool{true, false, true}) {
++		t.Fatalf("focus callbacks after refocus = %v, want [true false true]", got)
++	}
++}
++
++func TestViewRemountKeepsCursorBlinkPhase(t *testing.T) {
++	loadLib(t)
++	term, err := New(Options{Conn: newPipe()})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	split := ui.NewSignal(false)
++	tt := newTester(func() {
++		ui.DynamicOn(split.Get, func(two bool) {
++			if !two {
++				View(term).Style(fill)
++				return
++			}
++			ui.Row().Style(fill).Children(func() {
++				ui.Box().Style(style.Grow(1), style.Height(style.Fill)).Children(func() { View(term).Style(fill) })
++				ui.Box().Style(style.Grow(1), style.Height(style.Fill))
++			})
++		})
++	}, 600, 300)
++	defer tt.Close()
++	tt.Advance(blinkPeriod / 2)
++	before := term.v.blinkStart
++	split.Set(true)
++	tt.Frame()
++	if got := term.v.blinkStart; !got.Equal(before) {
++		t.Fatalf("view remount reset blink start from %v to %v", before, got)
++	}
++}
+diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
+index cba0d482..a9c5e065 100644
+--- a/plugins/terminal/terminal.go
++++ b/plugins/terminal/terminal.go
+@@ -299,6 +299,9 @@ type Options struct {
+ 	// zero value when the selection or view goes away. It does not read
+ 	// the selection's text; call Terminal.Selection to read it on demand.
+ 	OnSelectionChange func(SelectionState)
++	// OnFocus runs on the main thread as the view takes or loses the
++	// keyboard focus. It is not called when no view shows the terminal.
++	OnFocus func(focused bool)
+ 
+ 	// DisableLinkClick turns off Command+click (Control+click elsewhere)
+ 	// and link previews. A program tracking the mouse gets the click as
+@@ -682,10 +685,11 @@ type Terminal struct {
+ 	held      bool
+ 	heldSince time.Time
+ 
+-	draw     atomic.Pointer[func()] // asks for a frame of the view
+-	done     chan struct{}
+-	doneOnce sync.Once
+-	code     atomic.Int64
++	draw         atomic.Pointer[func()] // asks for a frame of the view
++	focusPending atomic.Bool            // Focus was asked before a view showed
++	done         chan struct{}
++	doneOnce     sync.Once
++	code         atomic.Int64
+ 
+ 	// find is the search, while one goes (Search).
+ 	find search
+@@ -1464,6 +1468,14 @@ func (t *Terminal) ClearScreen() bool {
+ // ClearScrollback clears the scrollback, leaving the screen as it is.
+ func (t *Terminal) ClearScrollback() { t.write([]byte("\x1b[3J")) }
+ 
++// Focus gives the view showing the terminal the keyboard focus. When no
++// view shows the terminal, the next view that does takes the focus as it
++// shows.
++func (t *Terminal) Focus() {
++	t.focusPending.Store(true)
++	t.redraw()
++}
++
+ // Close closes the terminal: the program is hung up (SIGHUP), or Conn
+ // closed, and the terminal frees its memory. A view of it then shows
+ // nothing.
+diff --git a/plugins/terminal/view.go b/plugins/terminal/view.go
+index e38a5973..5b546b4c 100644
+--- a/plugins/terminal/view.go
++++ b/plugins/terminal/view.go
+@@ -72,6 +72,9 @@ func View(t *Terminal) ui.Element {
+ 	root.TextClient(v)
+ 	root.OnKey(v.keyDown)
+ 	root.OnFocus(v.focus)
++	if t.focusPending.Swap(false) {
++		root.AutoFocus()
++	}
+ 	// A finger selects across, and scrolls up and down.
+ 	root.DragAxis(style.Horizontal).OnPointer(func(ev ui.PointerEvent) {
+ 		in := ptrEvent{kind: ev.Kind, x: ev.X, y: ev.Y, button: ev.Button, mods: ev.Mods}
+@@ -231,10 +234,14 @@ func cursorOf(shape int) style.CursorShape {
+ // last view's, its rows' caches kept, or a new one.
+ func (t *Terminal) viewOf(c *ui.Context) *view {
+ 	v := t.v
++	created := v == nil
++	oldContext := (*ui.Context)(nil)
+ 	if v == nil {
+ 		v = &view{t: t, painterGen: -1}
+ 		v.shaped.init(4096)
+ 		t.v = v
++	} else {
++		oldContext = v.c
+ 	}
+ 	v.stopTimers()
+ 	v.resetPointer()
+@@ -242,7 +249,9 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
+ 	v.rows0 = ui.NewSignal(0)
+ 	v.rowEls = v.rowEls[:0]
+ 	v.prompting = ui.NewSignal[*clipboardRequest](nil)
+-	v.blinkStart = c.Now()
++	if created || oldContext != c {
++		v.blinkStart = c.Now()
++	}
+ 	v.box, v.pscale = ui.Rect{}, 0
+ 	v.lines = v.lines[:0]
+ 	return v
+@@ -512,8 +521,10 @@ func (v *view) cancel(slot *func()) {
+ 
+ // focus follows the keyboard focus.
+ func (v *view) focus(in bool) {
++	if in != v.focused {
++		v.blinkStart = v.now()
++	}
+ 	v.focused = in
+-	v.blinkStart = v.now()
+ 	if !in {
+ 		// Input methods drop their composition with the focus; the
+ 		// primary button stops selecting.
+@@ -526,6 +537,9 @@ func (v *view) focus(in bool) {
+ 	}
+ 	t.mu.Unlock()
+ 	v.invalidate()
++	if on := t.opts.OnFocus; on != nil {
++		on(in)
++	}
+ }
+ 
+ // hovered follows the pointer in and out of the view, which shows the
+@@ -654,6 +668,9 @@ func (v *view) refresh() {
+ 		v.update(now, themeChanged || v.painterChanged)
+ 		v.painterChanged = false
+ 	}
++	if v.root.Valid() && t.focusPending.Swap(false) {
++		v.root.Focus()
++	}
+ 	if v.ticking {
+ 		v.after(&v.tickTimer, 40*time.Millisecond)
+ 	} else {

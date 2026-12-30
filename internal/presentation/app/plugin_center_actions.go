@@ -21,19 +21,32 @@ func (a *app) pluginForceCloseDocks(pluginID string) {
 	if a == nil || a.plugins == nil {
 		return
 	}
+	mode := dockPluginMode(pluginID)
+	keys := map[string]bool{}
+	for key, stack := range a.dockStack {
+		if slices.Contains(stack, mode) {
+			keys[key] = true
+		}
+	}
+	for key, current := range a.sessionDockMode {
+		if current == mode {
+			keys[key] = true
+		}
+	}
 	a.clearPluginDockStates(pluginID)
 	changed := false
-	for key, mode := range a.sessionDockMode {
-		if mode != "plugin:"+pluginID {
-			continue
+	for key := range keys {
+		if a.sessionDockMode[key] == mode {
+			a.pluginPauseDock(key)
 		}
-		a.pluginPauseDock(key)
-		a.sessionDockMode[key] = a.fallbackBuiltInDockMode(key)
-		changed = true
+		if a.removeDockMode(key, mode) {
+			changed = true
+		}
 	}
 	if changed {
 		a.setPluginNotice(uiPluginDockFallbackNotice)
 		a.touchFilePanelLayout()
+		a.syncPluginDockActivity()
 	}
 }
 
@@ -218,20 +231,25 @@ func (a *app) checkAllPluginUpdates() {
 	}()
 }
 
-func (a *app) installPluginUpdate(id string, confirmed bool) {
+func pluginMismatchSignal(items []application.PluginInstallMismatch) *ui.Signal[[]application.PluginInstallMismatch] {
+	return ui.NewSignalFunc(append([]application.PluginInstallMismatch(nil), items...), slices.Equal)
+}
+
+func (a *app) installPluginUpdate(id string, confirmed bool, forceMismatch ...bool) {
 	if a.plugins.busy.Peek() != "" {
 		return
 	}
+	force := len(forceMismatch) > 0 && forceMismatch[0]
 	a.plugins.busy.Set(uiPluginUpdateBusy)
 	a.plugins.err.Set("")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		_, err := a.services.Plugins.InstallUpdate(ctx, id, confirmed)
+		_, err := a.services.Plugins.InstallUpdate(ctx, id, confirmed, force)
 		a.onMain(func() {
 			a.plugins.busy.Set("")
 			var consent *application.PluginUpdateConsentRequired
-			if errors.As(err, &consent) && !confirmed {
+			if errors.As(err, &consent) {
 				a.openPluginUpdateConsent(id, consent)
 				return
 			}
@@ -257,7 +275,9 @@ func (a *app) openPluginUpdateConsent(id string, consent *application.PluginUpda
 	}
 	a.plugins.updateDialog.Set(&pluginUpdateConsent{
 		pluginID: id, version: consent.Version, added: append([]string(nil), consent.AddedPermissions...),
-		addedBg: consent.AddedBackground, notes: notes, busy: ui.NewSignal(false), err: ui.NewSignal(""),
+		addedBg: consent.AddedBackground, notes: notes,
+		mismatches: pluginMismatchSignal(consent.Mismatches), forceMismatch: ui.NewSignal(false),
+		busy: ui.NewSignal(false), err: ui.NewSignal(""),
 	})
 }
 
@@ -375,6 +395,7 @@ func (a *app) pluginInstallConsentFromPreview(preview application.PluginPackageP
 		publisherKey: preview.PublisherKey, trust: preview.Trust, platform: preview.Manifest.Target,
 		size: preview.PackageSize, sha256: preview.PackageDigest, description: preview.Manifest.Description, manifest: preview.Manifest,
 		permissions: permissions, checks: checks, confirmPublisher: ui.NewSignal(confirm),
+		mismatches: pluginMismatchSignal(preview.Mismatches), forceMismatch: ui.NewSignal(false),
 		err: ui.NewSignal(""), path: preview.Path, source: "offline",
 	}
 }
@@ -400,8 +421,9 @@ func (a *app) openPluginInstallConsentForCatalog(entry plugin.CatalogEntry) {
 		fingerprint: plugin.PublisherFingerprint(entry.PublisherKey), publisherKey: entry.PublisherKey,
 		trust: entry.Trust, platform: entryTargetsLabel(entry.Targets), size: entry.Size,
 		description: entry.Description, permissions: permissions, checks: checks,
-		confirmPublisher: ui.NewSignal(confirm), err: ui.NewSignal(""),
-		bundled: entry.Bundled, catalog: &copy, source: entry.Source,
+		confirmPublisher: ui.NewSignal(confirm),
+		mismatches:       pluginMismatchSignal(nil), forceMismatch: ui.NewSignal(false),
+		err: ui.NewSignal(""), bundled: entry.Bundled, catalog: &copy, source: entry.Source,
 	})
 }
 
@@ -440,6 +462,11 @@ func (a *app) confirmPluginInstall() {
 		dialog.err.Set(uiPluginConfirmPublisher)
 		return
 	}
+	if len(dialog.mismatches.Peek()) > 0 && !dialog.forceMismatch.Peek() {
+		dialog.err.Set(uiPluginMismatchForceRequired)
+		return
+	}
+	force := dialog.forceMismatch.Peek()
 	granted := make([]string, 0, len(dialog.permissions))
 	for _, info := range dialog.permissions {
 		if signal := dialog.checks[info.Name]; signal != nil && signal.Peek() {
@@ -454,20 +481,34 @@ func (a *app) confirmPluginInstall() {
 		var installed plugin.Installation
 		switch {
 		case dialog.bundled:
-			installed, err = a.services.Plugins.InstallBundledWithConsent(ctx, dialog.pluginID, granted, true)
+			installed, err = a.services.Plugins.InstallBundledWithConsent(ctx, dialog.pluginID, granted, true, force)
 		case dialog.catalog != nil:
-			installed, err = a.services.Plugins.InstallCatalog(ctx, *dialog.catalog, granted, true)
+			installed, err = a.services.Plugins.InstallCatalog(ctx, *dialog.catalog, granted, true, force)
 		default:
 			installed, err = a.services.Plugins.Install(ctx, application.PluginInstallRequest{
 				Path: dialog.path, PublisherKey: dialog.publisherKey, ExpectedPluginID: dialog.pluginID,
 				ExpectedVersion: dialog.version, ExpectedSHA256: dialog.sha256, ExpectedSize: dialog.size,
 				Trust: dialog.trust, Source: dialog.source,
 				GrantedPermissions: granted, ConfirmedPublisher: true, ConfirmedPermissions: true,
+				ForceMismatch: force,
 			})
 		}
 		a.onMain(func() {
 			a.plugins.busy.Set("")
 			if err != nil {
+				var mismatch *application.PluginInstallMismatchRequired
+				if errors.As(err, &mismatch) && len(mismatch.Mismatches) > 0 {
+					dialog.mismatches.Set(append([]application.PluginInstallMismatch(nil), mismatch.Mismatches...))
+					dialog.forceMismatch.Set(false)
+					dialog.err.Set(uiPluginMismatchForceRequired)
+					return
+				}
+				if mismatch != nil {
+					dialog.mismatches.Set(append([]application.PluginInstallMismatch(nil), mismatch.Mismatches...))
+					dialog.forceMismatch.Set(false)
+					dialog.err.Set(uiPluginMismatchForceRequired)
+					return
+				}
 				dialog.err.Set(uiPluginInstallFailed + pluginErrorText("PLG-INSTALL", err))
 				return
 			}
@@ -831,46 +872,49 @@ func (a *app) pluginInstallConsentView() {
 	ui.DialogFor(a.plugins.installDialog, func(dialog *pluginInstallConsent, panel ui.Element) {
 		panel.Style(a.dialogStyle(640))
 		ui.Text(uiPluginInstallConfirmTitle).Style(typ.style(typ.title, s.FontWeight(s.Semibold)))
-		ui.Text(dialog.name + " · " + dialog.version).Tooltip(dialog.name + " · " + dialog.version).
-			Style(listGrowCellStyle(1, 0, typ.style(typ.heading, s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent)))).TooltipTruncated()
-		pluginMetadataRow(uiPluginPublisher, dialog.publisher, typ)
-		pluginMetadataRow(uiPluginPublisherFingerprint, dialog.fingerprint, typ)
-		pluginMetadataRow(uiPluginTrustSource, dialog.trust.Label(), typ)
-		pluginMetadataRow(uiPluginPlatform, dialog.platform, typ)
-		pluginMetadataRow(uiPluginSize, formatPluginSize(dialog.size), typ)
-		pluginDetailParagraph(dialog.description, typ)
-		signatureStatus, signatureColor := uiPluginSignatureVerified, s.Palette.Success
-		if dialog.catalog != nil && !dialog.bundled {
-			signatureStatus, signatureColor = uiPluginSignatureInstallTime, s.Palette.Accent
-		}
-		pluginBanner(signatureStatus, signatureColor, iconShield, typ)
-		if dialog.trust.Official() || dialog.bundled {
-			pluginBanner(uiPluginOfficialNotice, s.Palette.Accent, iconShield, typ)
-		} else {
-			pluginBanner(uiPluginThirdPartyNotice, s.Palette.Warning, iconInfo, typ)
-		}
-		ui.Text(uiPluginGrantPermissionsTitle).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
-		ui.Text(uiPluginGrantHint).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
-		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(190), s.Padding(8), s.Background(s.Palette.Background),
-			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				if len(dialog.permissions) == 0 {
-					ui.Text(uiPluginNoPermissions).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
+		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(580), s.Padding(0, 0, 8, 0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+				ui.Text(dialog.name + " · " + dialog.version).Tooltip(dialog.name + " · " + dialog.version).
+					Style(listGrowCellStyle(1, 0, typ.style(typ.heading, s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent)))).TooltipTruncated()
+				pluginMismatchForceBlock(dialog.mismatches, dialog.forceMismatch, typ)
+				pluginMetadataRow(uiPluginPublisher, dialog.publisher, typ)
+				pluginMetadataRow(uiPluginPublisherFingerprint, dialog.fingerprint, typ)
+				pluginMetadataRow(uiPluginTrustSource, dialog.trust.Label(), typ)
+				pluginMetadataRow(uiPluginPlatform, dialog.platform, typ)
+				pluginMetadataRow(uiPluginSize, formatPluginSize(dialog.size), typ)
+				pluginDetailParagraph(dialog.description, typ)
+				signatureStatus, signatureColor := uiPluginSignatureVerified, s.Palette.Success
+				if dialog.catalog != nil && !dialog.bundled {
+					signatureStatus, signatureColor = uiPluginSignatureInstallTime, s.Palette.Accent
 				}
-				for _, info := range dialog.permissions {
-					info := info
-					signal := dialog.checks[info.Name]
-					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-						ui.Checkbox(signal, info.Title).Label(info.Title)
-						ui.Text(info.Description).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
-					})
+				pluginBanner(signatureStatus, signatureColor, iconShield, typ)
+				if dialog.trust.Official() || dialog.bundled {
+					pluginBanner(uiPluginOfficialNotice, s.Palette.Accent, iconShield, typ)
+				} else {
+					pluginBanner(uiPluginThirdPartyNotice, s.Palette.Warning, iconInfo, typ)
+				}
+				ui.Text(uiPluginGrantPermissionsTitle).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
+				ui.Text(uiPluginGrantHint).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
+				ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Gap(8), s.Background(s.Palette.Background),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
+					if len(dialog.permissions) == 0 {
+						ui.Text(uiPluginNoPermissions).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
+					}
+					for _, info := range dialog.permissions {
+						info := info
+						signal := dialog.checks[info.Name]
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							ui.Checkbox(signal, info.Title).Label(info.Title)
+							ui.Text(info.Description).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+						})
+					}
+				})
+				if !dialog.trust.Official() && !dialog.bundled {
+					ui.Checkbox(dialog.confirmPublisher, uiPluginConfirmPublisher).Label(uiPluginConfirmPublisher)
+					ui.Text(uiPluginPublisherConfirmHint).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
 				}
 			})
 		})
-		if !dialog.trust.Official() && !dialog.bundled {
-			ui.Checkbox(dialog.confirmPublisher, uiPluginConfirmPublisher).Label(uiPluginConfirmPublisher)
-			ui.Text(uiPluginPublisherConfirmHint).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true)))
-		}
 		ui.Dynamic(func() {
 			if message := dialog.err.Get(); message != "" {
 				ui.Text(message).Style(typ.style(typ.meta, s.TextColor(s.Palette.Danger), s.Wrap(true)))
@@ -880,6 +924,9 @@ func (a *app) pluginInstallConsentView() {
 			ui.Button(uiPluginCancel).Label(uiPluginCancel).OnClick(func() { a.plugins.installDialog.Set(nil) })
 			ui.PrimaryButton(uiPluginConfirmInstall).Label(uiPluginConfirmInstall).Disabled(func() bool {
 				if a.plugins.busy.Peek() != "" {
+					return true
+				}
+				if len(dialog.mismatches.Get()) > 0 && !dialog.forceMismatch.Get() {
 					return true
 				}
 				return !dialog.trust.Official() && !dialog.bundled && !dialog.confirmPublisher.Get()
@@ -893,24 +940,29 @@ func (a *app) pluginUpdateConsentView() {
 	ui.DialogFor(a.plugins.updateDialog, func(dialog *pluginUpdateConsent, panel ui.Element) {
 		panel.Style(a.dialogStyle(600))
 		ui.Text(uiPluginUpdateConsentTitle).Style(typ.style(typ.title, s.FontWeight(s.Semibold)))
-		ui.Text(a.pluginDisplayName(dialog.pluginID) + " " + dialog.version).Style(typ.style(typ.heading, s.TextColor(s.Palette.Accent), s.Wrap(true), s.MinWidth(0)))
-		if len(dialog.added) > 0 {
-			ui.Text(uiPluginAddedPermissions).Style(typ.style(typ.heading, s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning)))
-			for _, name := range dialog.added {
-				title := name
-				if info, ok := plugin.PermissionInfoByName(name); ok {
-					title = info.Title
+		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(540), s.Padding(0, 0, 8, 0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+				ui.Text(a.pluginDisplayName(dialog.pluginID) + " " + dialog.version).Style(typ.style(typ.heading, s.TextColor(s.Palette.Accent), s.Wrap(true), s.MinWidth(0)))
+				pluginMismatchForceBlock(dialog.mismatches, dialog.forceMismatch, typ)
+				if len(dialog.added) > 0 {
+					ui.Text(uiPluginAddedPermissions).Style(typ.style(typ.heading, s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning)))
+					for _, name := range dialog.added {
+						title := name
+						if info, ok := plugin.PermissionInfoByName(name); ok {
+							title = info.Title
+						}
+						ui.Text("• " + title).Style(typ.style(typ.body, s.TextColor(s.Palette.Warning)))
+					}
 				}
-				ui.Text("• " + title).Style(typ.style(typ.body, s.TextColor(s.Palette.Warning)))
-			}
-		}
-		if dialog.addedBg {
-			pluginBanner(uiPluginAddedBackground, s.Palette.Warning, iconInfo, typ)
-		}
-		if dialog.notes != "" {
-			ui.Text(uiPluginUpdateNotes).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
-			a.pluginSafeMarkdown("", dialog.notes, typ)
-		}
+				if dialog.addedBg {
+					pluginBanner(uiPluginAddedBackground, s.Palette.Warning, iconInfo, typ)
+				}
+				if dialog.notes != "" {
+					ui.Text(uiPluginUpdateNotes).Style(typ.style(typ.heading, s.FontWeight(s.Semibold)))
+					a.pluginSafeMarkdown("", dialog.notes, typ)
+				}
+			})
+		})
 		ui.Dynamic(func() {
 			if message := dialog.err.Get(); message != "" {
 				ui.Text(message).Style(typ.style(typ.meta, s.TextColor(s.Palette.Danger), s.Wrap(true)))
@@ -919,8 +971,13 @@ func (a *app) pluginUpdateConsentView() {
 		ui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8)).Children(func() {
 			ui.Button(uiPluginCancel).Label(uiPluginCancel).OnClick(func() { a.plugins.updateDialog.Set(nil) })
 			ui.PrimaryButton(uiPluginUpdateConsentConfirm).Label(uiPluginUpdateConsentConfirm).
-				Disabled(func() bool { return a.plugins.busy.Peek() != "" }).
-				OnClick(func() { a.installPluginUpdate(dialog.pluginID, true) })
+				Disabled(func() bool {
+					if a.plugins.busy.Peek() != "" {
+						return true
+					}
+					return len(dialog.mismatches.Get()) > 0 && !dialog.forceMismatch.Get()
+				}).
+				OnClick(func() { a.installPluginUpdate(dialog.pluginID, true, dialog.forceMismatch.Peek()) })
 		})
 	})
 }

@@ -449,7 +449,7 @@ func TestPluginUpdateCenter(t *testing.T) {
 	a, h, manager := newPluginScreenFixture(t, func(manager *fakes.PluginManager) {
 		manager.Statuses = []application.PluginStatus{status}
 		manager.Updates = []application.PluginUpdateStatus{update}
-		manager.InstallUpdateFn = func(ctx context.Context, id string, allow bool) (plugin.Installation, error) {
+		manager.InstallUpdateFn = func(ctx context.Context, id string, allow bool, force bool) (plugin.Installation, error) {
 			installAllows = append(installAllows, allow)
 			if !allow {
 				return plugin.Installation{}, &application.PluginUpdateConsentRequired{
@@ -560,7 +560,7 @@ func TestPluginInstallConsentFlow(t *testing.T) {
 	offlineInstallCalls := 0
 	a, h, _ := newPluginScreenFixture(t, func(manager *fakes.PluginManager) {
 		manager.CatalogData = application.PluginCatalog{Entries: []plugin.CatalogEntry{entry}}
-		manager.InstallCatalogFn = func(ctx context.Context, got plugin.CatalogEntry, granted []string, confirmed bool) (plugin.Installation, error) {
+		manager.InstallCatalogFn = func(ctx context.Context, got plugin.CatalogEntry, granted []string, confirmed bool, force bool) (plugin.Installation, error) {
 			catalogCalls++
 			installedReq = application.PluginInstallRequest{GrantedPermissions: granted, ConfirmedPermissions: confirmed, Source: got.Source}
 			status := pluginTestStatus(got.ID, got.Name, got.Version, application.PluginStateDisabled, false, false, granted)

@@ -15,8 +15,25 @@ func TestPluginDeclarativeUIValidation(t *testing.T) {
 			{Type: "markdown", Text: "# Title\n\n- item"},
 			{Type: "status", Tone: "success", Text: "Healthy"},
 			{Type: "progress", Progress: 42, Total: 100},
+			{Type: "grid", GridColumns: 2, Children: []pluginapi.View{
+				{Type: "stat", Label: "CPU", Text: "25.0%", Tone: "success", Progress: 25, Total: 100, Values: []float64{10, 25}},
+			}},
+			{Type: "chart", Label: "Network", Format: "rate", Series: []pluginapi.Series{
+				{Label: "RX", Tone: "accent", Values: []float64{1024, 2048}},
+				{Label: "TX", Tone: "success", Values: []float64{512, 768}},
+			}},
+			{Type: "tabs", Value: "pods", Tabs: []pluginapi.Tab{
+				{Value: "overview", Label: "Overview", ActionID: "view:overview"},
+				{Value: "pods", Label: "Pods", Badge: "3", Tone: "warning", ActionID: "view:pods"},
+			}},
 			{Type: "button", Label: "Run", Method: "run-method", MethodArgs: json.RawMessage(`{"direct":true}`)},
-			{Type: "list", Children: []pluginapi.View{{Type: "button", Label: "Refresh", ActionID: "refresh"}}},
+			{Type: "list", Items: []pluginapi.Item{{
+				ID: "pod-1", Title: "api-1", Badge: "Running", Tone: "success",
+				Actions: []pluginapi.ItemAction{
+					{ID: "view", Label: "View", ActionID: "detail"},
+					{ID: "enter", Label: "Enter", ActionID: "pod-enter", Tone: "accent"},
+				},
+			}}, Children: []pluginapi.View{{Type: "button", Label: "Refresh", ActionID: "refresh"}}},
 			{Type: "table", Columns: []pluginapi.Column{{Label: "Name", Grow: 1}}, Rows: [][]string{{"pod-a"}}},
 			{Type: "form", Children: []pluginapi.View{
 				{Type: "text_input", Label: "Name", Value: "demo"},
@@ -70,6 +87,19 @@ func TestPluginUISchemaLimitsAndMalformedInput(t *testing.T) {
 		{Type: "table", Columns: []pluginapi.Column{{Label: "A", Width: 5000}}, Rows: [][]string{{"one"}}},
 		{Type: "table", Columns: []pluginapi.Column{{Label: "A", Grow: -1}}, Rows: [][]string{{"one"}}},
 		{Type: "progress", Progress: 120, Total: 100},
+		{Type: "grid", GridColumns: 9},
+		{Type: "chart", Format: "html"},
+		{Type: "chart", Series: []pluginapi.Series{
+			{Label: "1"}, {Label: "2"}, {Label: "3"}, {Label: "4"}, {Label: "5"},
+		}},
+		{Type: "tabs", Value: "a", Tabs: []pluginapi.Tab{{Value: "a", Label: "A"}}},
+		{Type: "tabs", Value: "a", Tabs: []pluginapi.Tab{{Value: "a", Label: "A", ActionID: "x"}, {Value: "a", Label: "B", ActionID: "y"}}},
+		{Type: "list", Items: []pluginapi.Item{{ID: "p", Actions: []pluginapi.ItemAction{{Label: "No action"}}}}},
+		{Type: "list", Items: []pluginapi.Item{{ID: "p", Actions: []pluginapi.ItemAction{
+			{ID: "1", Label: "1", ActionID: "a"}, {ID: "2", Label: "2", ActionID: "b"},
+			{ID: "3", Label: "3", ActionID: "c"}, {ID: "4", Label: "4", ActionID: "d"},
+			{ID: "5", Label: "5", ActionID: "e"},
+		}}}},
 		{Type: "select", Options: []pluginapi.Option{{Value: "a", Label: "A"}, {Value: "a", Label: "B"}}},
 		{Type: "button", Label: "Too large", Method: "run", MethodArgs: json.RawMessage(`"` + strings.Repeat("x", 64<<10) + `"`)},
 		{Type: "text", Text: "bad\x00text"},
@@ -81,5 +111,11 @@ func TestPluginUISchemaLimitsAndMalformedInput(t *testing.T) {
 	}
 	if err := validateView(pluginapi.View{Type: "progress", Progress: 50, Total: 100, Values: []float64{math.Inf(1)}}, 0, &viewStats{}); err == nil {
 		t.Fatal("non-finite progress trend value accepted")
+	}
+	if err := validateView(pluginapi.View{Type: "chart", Series: []pluginapi.Series{{Label: "RX", Values: []float64{math.NaN()}}}}, 0, &viewStats{}); err == nil {
+		t.Fatal("non-finite chart series value accepted")
+	}
+	if err := validateView(pluginapi.View{Type: "chart", Series: []pluginapi.Series{{Label: "bad\x00label"}}}, 0, &viewStats{}); err == nil {
+		t.Fatal("control character in chart series label accepted")
 	}
 }

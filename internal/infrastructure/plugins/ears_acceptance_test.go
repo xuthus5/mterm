@@ -894,9 +894,11 @@ func TestPluginUpdatePackageVerification(t *testing.T) {
 	otherKeyCandidate := valid
 	otherKeyCandidate.SHA256 = sha256HexForTest(otherKeyData)
 	otherKeyCandidate.Size = int64(len(otherKeyData))
-	if _, err := f.manager.prepareUpdate(context.Background(), current, &memoryUpdateProvider{data: otherKeyData, candidate: otherKeyCandidate}, otherKeyCandidate); err == nil {
-		t.Fatal("package signed by a different publisher accepted")
+	otherKeyPrepared, err := f.manager.prepareUpdate(context.Background(), current, &memoryUpdateProvider{data: otherKeyData, candidate: otherKeyCandidate}, otherKeyCandidate)
+	if err != nil || len(otherKeyPrepared.Mismatches) == 0 {
+		t.Fatalf("different publisher update was not surfaced as explicit mismatch: %+v, %v", otherKeyPrepared, err)
 	}
+	_ = os.Remove(otherKeyPrepared.Path)
 	otherID := buildFakePlugin(t, f, processManifest("com.example.otherupdate", "2.0.0", func(m *plugin.Manifest) { m.Update.URL = f.updatesDir }), nil, otherPriv)
 	otherIDData, _ := os.ReadFile(otherID.Output)
 	otherIDCandidate := valid

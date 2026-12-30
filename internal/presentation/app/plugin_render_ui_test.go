@@ -393,6 +393,257 @@ func TestPluginSparklinePoints(t *testing.T) {
 	}
 }
 
+func TestPluginDashboardPrimitivesRendering(t *testing.T) {
+	status := pluginTestStatus("com.example.dashboard", "Monitor Plugin", "1.0.0", application.PluginStateStopped, true, true,
+		[]string{plugin.PermissionLinksOpen}, pluginTestEntry("main", "Monitor", plugin.SurfaceSessionDock, plugin.ScopeApplication))
+	view := pluginapi.View{Type: "page", Children: []pluginapi.View{
+		{Type: "grid", ID: "signals", Children: []pluginapi.View{
+			{Type: "stat", Label: "CPU", Text: "11.0%", Description: "4 cores", Hint: "Load 0.50", Tone: "success",
+				Progress: 11, Total: 100, Values: []float64{8, 9, 10, 11}},
+			{Type: "stat", Label: "Memory", Text: "22.0%", Description: "1.8 / 8.0 GiB", Tone: "warning",
+				Progress: 22, Total: 100, Values: []float64{12, 16, 20, 22}},
+			{Type: "stat", Label: "Disk", Text: "33.0%", Description: "/ · 33 / 100 GiB", Tone: "success",
+				Progress: 33, Total: 100, Values: []float64{32, 32, 33, 33}},
+			{Type: "stat", Label: "Network", Text: "44.0%", Description: "RX 2 KiB/s", Tone: "accent",
+				Values: []float64{20, 30, 40, 44}},
+		}},
+		{Type: "chart", ID: "network-chart", Label: "Network throughput", Description: "Rolling 60 sample window",
+			Format: "rate", Series: []pluginapi.Series{
+				{Label: "RX", Tone: "accent", Values: []float64{1024, 2048, 4096}},
+				{Label: "TX", Tone: "success", Values: []float64{512, 768, 1024}},
+			}},
+		{Type: "grid", ID: "cores", Children: []pluginapi.View{
+			{Type: "progress", Label: "Core 0", Progress: 20, Total: 100, Tone: "success", Description: "20.0%"},
+			{Type: "progress", Label: "Core 1", Progress: 80, Total: 100, Tone: "warning", Description: "80.0%"},
+		}},
+	}}
+	a, h, _ := newPluginScreenFixture(t, func(manager *fakes.PluginManager) {
+		manager.Statuses = []application.PluginStatus{status}
+		manager.OpenFn = func(context.Context, string, string, application.PluginSession) (pluginapi.UIResponse, error) {
+			return pluginapi.UIResponse{Revision: 1, Title: "Monitor", View: view}, nil
+		}
+	})
+	a.filePanelW.Set(380)
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 900)
+	tt.Frame()
+	defer tt.Close()
+	if err := tt.Click("Monitor Plugin"); err != nil {
+		t.Fatal(err)
+	}
+	waitForApp(t, h, func() bool {
+		state := a.pluginDockState("h1", status.Installation.ID)
+		return state != nil && state.hasResponse
+	})
+	tt.Frame()
+	for _, want := range []string{"CPU", "11.0%", "4 cores", "Memory", "22.0%", "Disk", "33.0%", "Network", "44.0%",
+		"Network throughput", "RX", "4.0 KiB/s", "TX", "1.0 KiB/s", "Core 0", "Core 1", "80.0%"} {
+		if !tt.HasExactText(want) && !hasAccessName(tt, want) {
+			t.Fatalf("dashboard primitive missing %q: %v", want, tt.Texts())
+		}
+	}
+	cpu := textAccessInfo(t, tt, "11.0%")
+	memory := textAccessInfo(t, tt, "22.0%")
+	disk := textAccessInfo(t, tt, "33.0%")
+	network := textAccessInfo(t, tt, "44.0%")
+	if absFan(cpu.Bounds.Y-memory.Bounds.Y) > 2 {
+		t.Fatalf("first row stat tiles are not aligned: cpu=%+v memory=%+v", cpu.Bounds, memory.Bounds)
+	}
+	assertColumnsOrdered(t, "CPU tile", cpu.Bounds, "Memory tile", memory.Bounds)
+	if disk.Bounds.Y <= cpu.Bounds.Y+10 || absFan(disk.Bounds.X-cpu.Bounds.X) > 2 {
+		t.Fatalf("second stat row did not wrap into two columns: cpu=%+v disk=%+v", cpu.Bounds, disk.Bounds)
+	}
+	if network.Bounds.Y <= memory.Bounds.Y+10 || absFan(network.Bounds.X-memory.Bounds.X) > 2 {
+		t.Fatalf("second stat row did not align columns: memory=%+v network=%+v", memory.Bounds, network.Bounds)
+	}
+	for label, bounds := range map[string]ui.Rect{
+		"cpu": cpu.Bounds, "memory": memory.Bounds, "disk": disk.Bounds, "network": network.Bounds,
+	} {
+		if bounds.X < 900 || bounds.X+bounds.W > 1281 {
+			t.Fatalf("stat %s escaped the right dock: %+v", label, bounds)
+		}
+	}
+	plot := accessInfo(t, tt, "Network throughput · "+uiPluginTrend)
+	if plot.Bounds.H < 80 || plot.Bounds.X < 900 || plot.Bounds.X+plot.Bounds.W > 1281 {
+		t.Fatalf("chart plot bounds = %+v", plot.Bounds)
+	}
+	coreZero := textAccessInfo(t, tt, "Core 0")
+	coreOne := textAccessInfo(t, tt, "Core 1")
+	if absFan(coreZero.Bounds.Y-coreOne.Bounds.Y) > 2 {
+		t.Fatalf("core grid is not two columns: core0=%+v core1=%+v", coreZero.Bounds, coreOne.Bounds)
+	}
+	assertColumnsOrdered(t, "Core 0", coreZero.Bounds, "Core 1", coreOne.Bounds)
+}
+
+func TestPluginChartRangeAndFormatting(t *testing.T) {
+	min, max := pluginChartRange(pluginapi.View{Type: "chart", Format: "percent", Series: []pluginapi.Series{
+		{Label: "CPU", Values: []float64{10, 20}},
+	}})
+	if min != 0 || max != 100 {
+		t.Fatalf("percent chart range = %v..%v, want 0..100", min, max)
+	}
+	min, max = pluginChartRange(pluginapi.View{Type: "chart", Format: "rate", Series: []pluginapi.Series{
+		{Label: "RX", Values: []float64{1024, 4096}},
+		{Label: "TX", Values: []float64{512, 2048}},
+	}})
+	if min != 0 || max != 4096 {
+		t.Fatalf("shared multi-series range = %v..%v, want 0..4096", min, max)
+	}
+	if got := pluginFormatMetric(2048, "rate", true); got != "2.0 KiB/s" {
+		t.Fatalf("rate formatting = %q", got)
+	}
+	if got := pluginFormatMetric(75, "percent", false); got != "75%" {
+		t.Fatalf("percent axis formatting = %q", got)
+	}
+	if got := pluginFormatMetric(0.5, "number", true); got != "0.50" {
+		t.Fatalf("number formatting = %q", got)
+	}
+	points := pluginScaledPoints([]float64{0, 50, 100}, 0, 100, 100, 20)
+	if len(points) != 3 || absFan(points[0].Y-20) > 0.01 || absFan(points[1].Y-10) > 0.01 || absFan(points[2].Y) > 0.01 {
+		t.Fatalf("scaled points = %+v", points)
+	}
+}
+
+func TestPluginTabsAndActionsSignature(t *testing.T) {
+	base := pluginapi.View{Type: "page", Children: []pluginapi.View{
+		{Type: "tabs", ID: "kinds", Value: "pods", Tabs: []pluginapi.Tab{
+			{Value: "overview", Label: "Overview", ActionID: "view:overview"},
+			{Value: "pods", Label: "Pods", Badge: "3", Tone: "warning", ActionID: "view:pods"},
+		}},
+		{Type: "list", ID: "resources", Items: []pluginapi.Item{{
+			ID: "pod-1", Title: "api", Actions: []pluginapi.ItemAction{
+				{ID: "view", Label: "View", ActionID: "detail"},
+				{ID: "enter", Label: "Enter", ActionID: "pod-enter", Tone: "accent"},
+			},
+		}}},
+	}}
+	baseSig := pluginViewStructureSignature(base)
+	updated := pluginapi.View{Type: "page", Children: []pluginapi.View{
+		{Type: "tabs", ID: "kinds", Value: "pods", Tabs: []pluginapi.Tab{
+			{Value: "overview", Label: "Overview", Badge: "9", ActionID: "view:overview"},
+			{Value: "pods", Label: "Pods", Badge: "1", Tone: "danger", ActionID: "view:pods"},
+		}},
+		{Type: "list", ID: "resources", Items: []pluginapi.Item{{
+			ID: "pod-1", Title: "renamed", Badge: "Running", Actions: []pluginapi.ItemAction{
+				{ID: "view", Label: "Details", ActionID: "detail", Disabled: true},
+				{ID: "enter", Label: "Shell", ActionID: "pod-enter", Tone: "success"},
+			},
+		}}},
+	}}
+	if pluginViewStructureSignature(updated) != baseSig {
+		t.Fatal("badge/tone/title/disabled-only changes rebuilt the view structure")
+	}
+	updated.Children[0].Value = "overview"
+	if pluginViewStructureSignature(updated) == baseSig {
+		t.Fatal("active tab change did not change the structure signature")
+	}
+	updated.Children[0].Value = "pods"
+	updated.Children[1].Items[0].Actions = updated.Children[1].Items[0].Actions[:1]
+	if pluginListItemShape(updated.Children[1].Items[0]) == pluginListItemShape(base.Children[1].Items[0]) {
+		t.Fatal("item action count change did not change the list item shape")
+	}
+	if !pluginViewHasAction(base, "view:pods") || !pluginViewHasAction(base, "pod-enter") {
+		t.Fatal("tabs/item actions are not discoverable by action validation")
+	}
+	disabled := base
+	disabled.Children[1].Items = []pluginapi.Item{{
+		ID: "pod-1", Actions: []pluginapi.ItemAction{{ID: "enter", Label: "Enter", ActionID: "pod-enter", Disabled: true}},
+	}}
+	if pluginViewHasAction(disabled, "pod-enter") {
+		t.Fatal("disabled item action was accepted")
+	}
+}
+
+func TestPluginTabsAndListRowActionsRendering(t *testing.T) {
+	status := pluginTestStatus("com.example.k8srow", "K8s Plugin", "1.0.0", application.PluginStateStopped, true, true,
+		[]string{plugin.PermissionLinksOpen}, pluginTestEntry("main", "Kubernetes", plugin.SurfaceSessionDock, plugin.ScopeApplication))
+	longName := "api-7f9c5d-abcde-" + strings.Repeat("x", 80)
+	view := pluginapi.View{Type: "page", Children: []pluginapi.View{
+		{Type: "tabs", ID: "kinds", Value: "pods", Tabs: []pluginapi.Tab{
+			{Value: "overview", Label: "Overview", ActionID: "view:overview"},
+			{Value: "pods", Label: "Pods", Badge: "3", Tone: "warning", ActionID: "view:pods"},
+		}},
+		{Type: "list", ID: "resources", Items: []pluginapi.Item{{
+			ID: "pod-1", Title: longName, Subtitle: "payments · node-2", Badge: "Running", Tone: "success",
+			Fields: []pluginapi.ItemField{{Label: "Ready", Value: "2/2"}, {Label: "Restarts", Value: "3"}},
+			Actions: []pluginapi.ItemAction{
+				{ID: "view", Label: "View", ActionID: "detail"},
+				{ID: "enter", Label: "Enter", ActionID: "pod-enter", Tone: "accent"},
+				{ID: "logs", Label: "Logs", ActionID: "pod-logs", Tone: "accent"},
+			},
+		}}},
+	}}
+	var events []pluginapi.UIEvent
+	a, h, _ := newPluginScreenFixture(t, func(manager *fakes.PluginManager) {
+		manager.Statuses = []application.PluginStatus{status}
+		manager.OpenFn = func(context.Context, string, string, application.PluginSession) (pluginapi.UIResponse, error) {
+			return pluginapi.UIResponse{Revision: 1, Title: "Kubernetes", View: view}, nil
+		}
+		manager.EventFn = func(_ context.Context, _ string, _ string, _ application.PluginSession, event pluginapi.UIEvent) (pluginapi.UIResponse, error) {
+			events = append(events, event)
+			return pluginapi.UIResponse{Revision: int64(len(events) + 1), Title: "Kubernetes", View: view}, nil
+		}
+	})
+	a.filePanelW.Set(380)
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
+	tt.Frame()
+	defer tt.Close()
+	if err := tt.Click("K8s Plugin"); err != nil {
+		t.Fatal(err)
+	}
+	waitForApp(t, h, func() bool {
+		state := a.pluginDockState("h1", status.Installation.ID)
+		return state != nil && state.hasResponse
+	})
+	tt.Frame()
+	for _, want := range []string{"Overview", "Pods", "3", longName, "payments · node-2", "Running", "2/2", "Restarts", "View", "Enter", "Logs"} {
+		if !tt.HasExactText(want) && !hasAccessName(tt, want) {
+			t.Fatalf("tabs/row action UI missing %q: %v", want, tt.Texts())
+		}
+	}
+	overviewTab := accessInfo(t, tt, "Overview")
+	podsTab := accessInfo(t, tt, "Pods")
+	assertColumnsOrdered(t, "Overview tab", overviewTab.Bounds, "Pods tab", podsTab.Bounds)
+	if overviewTab.Bounds.X < 900 || podsTab.Bounds.Y != overviewTab.Bounds.Y {
+		t.Fatalf("tabs are not in the dock row: overview=%+v pods=%+v", overviewTab.Bounds, podsTab.Bounds)
+	}
+	viewButton := accessInfo(t, tt, "View")
+	enterButton := accessInfo(t, tt, "Enter")
+	logsButton := accessInfo(t, tt, "Logs")
+	assertColumnsOrdered(t, "View", viewButton.Bounds, "Enter", enterButton.Bounds)
+	assertColumnsOrdered(t, "Enter", enterButton.Bounds, "Logs", logsButton.Bounds)
+	if viewButton.Bounds.Y != enterButton.Bounds.Y || enterButton.Bounds.Y != logsButton.Bounds.Y {
+		t.Fatalf("row actions are not aligned: view=%+v enter=%+v logs=%+v", viewButton.Bounds, enterButton.Bounds, logsButton.Bounds)
+	}
+	if logsButton.Bounds.X+logsButton.Bounds.W > 1281 {
+		t.Fatalf("row actions escaped dock: %+v", logsButton.Bounds)
+	}
+	title := textAccessInfo(t, tt, longName)
+	if title.Bounds.X+title.Bounds.W > viewButton.Bounds.X+1 {
+		t.Fatalf("long title overlaps row actions: title=%+v view=%+v", title.Bounds, viewButton.Bounds)
+	}
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatal(err)
+	}
+	waitForApp(t, h, func() bool { return len(events) == 1 })
+	if events[0].Action != "view:overview" {
+		t.Fatalf("tab click action = %q", events[0].Action)
+	}
+	if err := tt.Click("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForApp(t, h, func() bool { return len(events) == 2 })
+	if events[1].Action != "pod-enter" {
+		t.Fatalf("row action click action = %q", events[1].Action)
+	}
+	var payload struct {
+		ActionID string `json:"actionId"`
+		ItemID   string `json:"itemId"`
+	}
+	if err := json.Unmarshal(events[1].Value, &payload); err != nil || payload.ItemID != "pod-1" || payload.ActionID != "pod-enter" {
+		t.Fatalf("row action payload = %s err=%v", events[1].Value, err)
+	}
+}
+
 func TestPluginDockSelectOptionsReconcile(t *testing.T) {
 	state := &pluginDockState{formControls: map[string]*pluginFormControl{}}
 	view := pluginapi.View{Type: "select", ID: "namespace", Value: "a", Options: []pluginapi.Option{{Value: "a", Label: "A"}, {Value: "b", Label: "B"}}}

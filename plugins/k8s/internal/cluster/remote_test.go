@@ -35,7 +35,9 @@ type fakeRemoteSource struct {
 	getFn             func(context.Context, string, string, string, string) (json.RawMessage, error)
 	logsFn            func(context.Context, string, string, string, string) (string, error)
 	relatedEventsFn   func(context.Context, string, string, string, string) (json.RawMessage, error)
+	listPodsFn        func(context.Context, string, string, string, string) (json.RawMessage, error)
 	listCalls         []remoteListCall
+	listPodCalls      []remoteListPodCall
 	getCalls          []remoteGetCall
 	logCalls          []remoteLogCall
 	relatedEventsCall []remoteEventCall
@@ -43,6 +45,10 @@ type fakeRemoteSource struct {
 
 type remoteListCall struct {
 	contextName, namespace, kind string
+}
+
+type remoteListPodCall struct {
+	contextName, namespace, labelSelector, fieldSelector string
 }
 
 type remoteGetCall struct {
@@ -73,6 +79,17 @@ func (s *fakeRemoteSource) List(ctx context.Context, contextName, namespace, kin
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, contextName, namespace, kind)
+	}
+	return json.RawMessage(`{"items":[]}`), nil
+}
+
+func (s *fakeRemoteSource) ListPods(ctx context.Context, contextName, namespace, labelSelector, fieldSelector string) (json.RawMessage, error) {
+	s.mu.Lock()
+	s.listPodCalls = append(s.listPodCalls, remoteListPodCall{contextName: contextName, namespace: namespace, labelSelector: labelSelector, fieldSelector: fieldSelector})
+	fn := s.listPodsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, contextName, namespace, labelSelector, fieldSelector)
 	}
 	return json.RawMessage(`{"items":[]}`), nil
 }
@@ -225,7 +242,7 @@ func TestRemoteManagerOverviewSelectionDetailAndLogs(t *testing.T) {
 	if detail.Name != "web-1" || len(detail.Fields) == 0 || len(detail.Events) == 0 {
 		t.Fatalf("remote detail = %+v", detail)
 	}
-	logs, err := manager.PodLogs(ctx, "default", "web-1")
+	logs, err := manager.PodLogs(ctx, "default", "web-1", "")
 	if err != nil || !strings.Contains(logs, "line-1") {
 		t.Fatalf("remote logs = %q, %v", logs, err)
 	}

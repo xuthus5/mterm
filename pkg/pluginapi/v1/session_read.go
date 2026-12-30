@@ -5,6 +5,7 @@ import "encoding/json"
 const (
 	HostMethodSessionSystemSnapshot = "host.session.system.snapshot"
 	HostMethodSessionKubectl        = "host.session.kubectl"
+	HostMethodSessionTerminalInsert = "host.session.terminal.insert"
 )
 
 const (
@@ -22,6 +23,9 @@ const (
 	HostErrorReasonKubectlUnreachable     = "kubectl_unreachable"
 	HostErrorReasonKubectlTimeout         = "kubectl_timeout"
 	HostErrorReasonKubectlFailed          = "kubectl_failed"
+	HostErrorReasonTerminalUnavailable    = "terminal_unavailable"
+	HostErrorReasonTerminalBusy           = "terminal_busy"
+	HostErrorReasonInvalidText            = "invalid_text"
 )
 
 const (
@@ -33,6 +37,16 @@ const (
 
 type SessionSystemSnapshotRequest struct {
 	SessionKey string `json:"sessionKey"`
+}
+
+type SessionTerminalInsertRequest struct {
+	SessionKey string `json:"sessionKey"`
+	Text       string `json:"text"`
+}
+
+type SessionTerminalInsertResult struct {
+	Inserted bool `json:"inserted"`
+	Length   int  `json:"length"`
 }
 
 type SessionCPUTime struct {
@@ -114,6 +128,8 @@ type SessionKubectlRequest struct {
 	Container         string `json:"container,omitempty"`
 	RelatedObjectKind string `json:"relatedObjectKind,omitempty"`
 	RelatedObjectName string `json:"relatedObjectName,omitempty"`
+	LabelSelector     string `json:"labelSelector,omitempty"`
+	FieldSelector     string `json:"fieldSelector,omitempty"`
 }
 
 type SessionKubectlResult struct {

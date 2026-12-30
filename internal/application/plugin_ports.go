@@ -47,16 +47,24 @@ type PluginStatus struct {
 	RolledBack   bool                `json:"rolledBack,omitempty"`
 }
 
+type PluginInstallMismatch = plugin.InstallMismatch
+
+const (
+	PluginInstallMismatchPublisherKey = plugin.InstallMismatchPublisherKey
+	PluginInstallMismatchSource       = plugin.InstallMismatchSource
+)
+
 type PluginPackagePreview struct {
-	Path                 string            `json:"path"`
-	Manifest             plugin.Manifest   `json:"manifest"`
-	PackageDigest        string            `json:"packageDigest"`
-	PackageSize          int64             `json:"packageSize"`
-	PublisherKey         string            `json:"publisherKey"`
-	PublisherFingerprint string            `json:"publisherFingerprint"`
-	Trust                plugin.TrustLevel `json:"trust"`
-	Bundled              bool              `json:"bundled,omitempty"`
-	RotatedPublisherKey  string            `json:"rotatedPublisherKey,omitempty"`
+	Path                 string                  `json:"path"`
+	Manifest             plugin.Manifest         `json:"manifest"`
+	PackageDigest        string                  `json:"packageDigest"`
+	PackageSize          int64                   `json:"packageSize"`
+	PublisherKey         string                  `json:"publisherKey"`
+	PublisherFingerprint string                  `json:"publisherFingerprint"`
+	Trust                plugin.TrustLevel       `json:"trust"`
+	Bundled              bool                    `json:"bundled,omitempty"`
+	RotatedPublisherKey  string                  `json:"rotatedPublisherKey,omitempty"`
+	Mismatches           []PluginInstallMismatch `json:"mismatches,omitempty"`
 }
 
 type PluginInstallRequest struct {
@@ -73,6 +81,22 @@ type PluginInstallRequest struct {
 	ConfirmedPermissions   bool              `json:"confirmedPermissions,omitempty"`
 	ExpectedSHA256         string            `json:"expectedSha256,omitempty"`
 	ExpectedSize           int64             `json:"expectedSize,omitempty"`
+	ForceMismatch          bool              `json:"forceMismatch,omitempty"`
+}
+
+// PluginInstallMismatchRequired means a package is self-consistent but its
+// publisher key or installation source differs from the locally pinned trust
+// record. Installation never proceeds unless the caller sets ForceMismatch.
+type PluginInstallMismatchRequired struct {
+	PluginID   string                  `json:"pluginId"`
+	Mismatches []PluginInstallMismatch `json:"mismatches"`
+}
+
+func (e *PluginInstallMismatchRequired) Error() string {
+	if e == nil || len(e.Mismatches) == 0 {
+		return "插件来源或发布者公钥不一致，需要用户强制确认"
+	}
+	return e.Mismatches[0].Message
 }
 
 type PluginCatalog struct {
@@ -93,6 +117,7 @@ type PluginUpdateStatus struct {
 	AddedPermissions               []string                `json:"addedPermissions,omitempty"`
 	RequiresPermissionConfirmation bool                    `json:"requiresPermissionConfirmation,omitempty"`
 	AddedBackground                bool                    `json:"addedBackground,omitempty"`
+	Mismatches                     []PluginInstallMismatch `json:"mismatches,omitempty"`
 }
 
 type PluginUpdateSettings struct {
@@ -110,13 +135,17 @@ type PluginCenterSettings struct {
 // PluginUpdateConsentRequired means a verified update package is ready in
 // staging but the user must explicitly approve newly requested capabilities.
 type PluginUpdateConsentRequired struct {
-	PluginID         string   `json:"pluginId"`
-	Version          string   `json:"version"`
-	AddedPermissions []string `json:"addedPermissions,omitempty"`
-	AddedBackground  bool     `json:"addedBackground,omitempty"`
+	PluginID         string                  `json:"pluginId"`
+	Version          string                  `json:"version"`
+	AddedPermissions []string                `json:"addedPermissions,omitempty"`
+	AddedBackground  bool                    `json:"addedBackground,omitempty"`
+	Mismatches       []PluginInstallMismatch `json:"mismatches,omitempty"`
 }
 
 func (e *PluginUpdateConsentRequired) Error() string {
+	if len(e.Mismatches) > 0 {
+		return "插件更新来源或发布者公钥与已固定信任记录不一致，需要用户强制确认"
+	}
 	if len(e.AddedPermissions) > 0 {
 		return "插件更新新增权限，需要用户确认"
 	}
@@ -213,13 +242,13 @@ type PluginManagerPort interface {
 	RemoveSource(id string) error
 	CheckUpdate(ctx context.Context, id string) (PluginUpdateStatus, error)
 	CheckAllUpdates(ctx context.Context) ([]PluginUpdateStatus, error)
-	InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool) (plugin.Installation, error)
+	InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool, forceMismatch ...bool) (plugin.Installation, error)
 	UpdateStatuses() []PluginUpdateStatus
 	SetAutomaticChecks(ctx context.Context, id string, enabled bool) error
 	SetAutomaticInstall(ctx context.Context, id string, enabled bool) error
 	InstallBundled(ctx context.Context, id string) (plugin.Installation, error)
-	InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool) (plugin.Installation, error)
-	InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool) (plugin.Installation, error)
+	InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error)
+	InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error)
 	SetPermissions(ctx context.Context, id string, permissions []string) error
 	Rollback(ctx context.Context, id string) error
 	SkipUpdate(ctx context.Context, id, version string) error

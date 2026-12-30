@@ -81,6 +81,7 @@ text = json.dumps(view)
 assert view.get("type") == "page", view
 assert "Setup required" not in text and "Kubeconfig required" not in text, text
 assert "Nodes" in text and "Pods" in text, text
+assert "Cluster overview" in text and '"type": "tabs"' in text, text[:1000]
 assert context in text, (context, text[:500])
 assert "\"tone\":\"danger\"" not in text, text[:1000]
 # A second refresh exercises the live API client after the first overview load.

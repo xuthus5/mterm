@@ -247,6 +247,12 @@ func TestKubectlValidationRejectsUnsafeRequests(t *testing.T) {
 		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Context: "prod\nrm -rf /"},
 		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Context: "--namespace=default"},
 		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", RelatedObjectKind: "Pod", RelatedObjectName: "web"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", LabelSelector: "app=web;rm"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", LabelSelector: "bad key=value"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", LabelSelector: "app=web", FieldSelector: "metadata.labels.app=web"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", FieldSelector: "spec.nodeName=node-1,spec.nodeName=node-2,metadata.name=a,metadata.namespace=default,status.phase=Running"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "events", Namespace: "default", LabelSelector: "app=web"},
+		{Operation: pluginapi.KubectlOperationGet, Resource: "pods", Namespace: "default", Name: "web", LabelSelector: "app=web"},
 	}
 	for _, req := range invalid {
 		err := validateKubectlRequest(&req)
@@ -346,6 +352,24 @@ func TestSessionReadKubectlOperationsAndQuoting(t *testing.T) {
 	wantList := []string{"--context", "prod", "--request-timeout=12s", "get", "pods", "--namespace", "team-a", "-o", "json"}
 	if strings.Join(listArgs, "\x00") != strings.Join(wantList, "\x00") {
 		t.Fatalf("kubectl args = %v, want %v", listArgs, wantList)
+	}
+	selectorArgs := kubectlArgs(pluginapi.SessionKubectlRequest{
+		Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "team-a", Context: "prod",
+		LabelSelector: "app=web,tier=api", FieldSelector: "spec.nodeName=node-1",
+	})
+	wantSelector := []string{"--context", "prod", "--request-timeout=12s", "get", "pods", "--namespace", "team-a",
+		"--label-selector", "app=web,tier=api", "--field-selector", "spec.nodeName=node-1", "-o", "json"}
+	if strings.Join(selectorArgs, "\x00") != strings.Join(wantSelector, "\x00") {
+		t.Fatalf("selector kubectl args = %v, want %v", selectorArgs, wantSelector)
+	}
+	for _, req := range []pluginapi.SessionKubectlRequest{
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", LabelSelector: "app=web,tier=api"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", FieldSelector: "spec.nodeName=node-1"},
+		{Operation: pluginapi.KubectlOperationList, Resource: "pods", Namespace: "default", FieldSelector: "status.phase=Running,metadata.namespace=default"},
+	} {
+		if err := validateKubectlRequest(&req); err != nil {
+			t.Fatalf("valid selector request rejected: %+v: %v", req, err)
+		}
 	}
 	if got, want := posixQuote("team a'; rm -rf /"), `'team a'\''; rm -rf /'`; got != want {
 		t.Fatalf("posixQuote escaping = %q, want %q", got, want)

@@ -131,7 +131,7 @@ func TestK8sDuplexHostRemoteSession(t *testing.T) {
 	go func() { done <- serveRPCWithHost(service, inR, host) }()
 	responses := bufio.NewReader(outR)
 
-	writeK8sRPCFrame(t, inW, pluginapi.RPCRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: pluginapi.MethodInitialize, Params: json.RawMessage(`{"pluginId":"com.example.k8s","pluginVersion":"0.2.0","declaredEntries":[]}`)})
+	writeK8sRPCFrame(t, inW, pluginapi.RPCRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: pluginapi.MethodInitialize, Params: json.RawMessage(`{"pluginId":"com.example.k8s","pluginVersion":"0.3.0","declaredEntries":[]}`)})
 	line, err := responses.ReadBytes('\n')
 	if err != nil || !strings.Contains(string(line), `"id":1`) {
 		t.Fatalf("initialize response = %q, %v", line, err)
@@ -139,7 +139,11 @@ func TestK8sDuplexHostRemoteSession(t *testing.T) {
 	writeK8sRPCFrame(t, inW, pluginapi.RPCRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: pluginapi.MethodUICall, Params: json.RawMessage(`{"action":"open","session":{"key":"pane-1","paneKey":"pane-1","hostId":"h1","hostName":"web-1","connected":true,"remote":true}}`)})
 
 	namespaces, _ := json.Marshal(corev1.NamespaceList{Items: []corev1.Namespace{{ObjectMeta: metav1.ObjectMeta{Name: "default"}}}})
-	pods, _ := json.Marshal(corev1.PodList{Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "remote-web", Namespace: "default"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}}})
+	pods, _ := json.Marshal(corev1.PodList{Items: []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "remote-web", Namespace: "default"},
+		Spec:       corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "app", Image: "nginx:1.27"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}},
+	}}})
 	hostCalls := 0
 	for {
 		line, err := responses.ReadBytes('\n')
@@ -189,7 +193,7 @@ func TestK8sDuplexHostRemoteSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		rawView, _ := json.Marshal(ui.View)
-		for _, want := range []string{"Remote SSH · web-1", "1 running / 1 total", "prod", "default"} {
+		for _, want := range []string{"Remote SSH · web-1", "Cluster overview", "1/1", "prod", "default"} {
 			if !strings.Contains(string(rawView), want) {
 				t.Fatalf("duplex K8s view missing %q: %s", want, rawView)
 			}

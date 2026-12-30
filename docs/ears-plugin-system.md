@@ -31,7 +31,7 @@
 - 插件会话入口必须由 Manifest 显式声明；不是所有插件自动增加工具栏图标。
 - 每个插件最多一个会话工具栏图标；插件工具坞必须复用现有会话工具坞和视口边界规则。
 - 插件更新只能提供候选，下载验证、权限确认、安装、回滚和审计必须由主程序执行。
-- 插件签名密钥独立于主程序 updater 私钥。官方插件由主程序内置官方发布者公钥校验；第三方插件首次安装由用户确认并固定发布者公钥，更新源不能改变信任根。
+- 插件签名密钥独立于主程序 updater 私钥。官方插件由主程序内置官方发布者公钥校验；第三方插件首次安装由用户确认并固定发布者公钥，更新源不能自行改变信任根。来源或固定发布者公钥不一致时默认拒绝，仅允许用户在当前确认框显式强制确认后覆盖并审计；包内容/Manifest/主签名/轮换签名无效及市场索引完整性失败永远不可强制绕过，后台自动更新不得自动强制确认。
 - 官方示例插件在仓库 `plugins/` 中作为独立 module、独立二进制和签名包构建，随应用发行包分发且默认禁用，不得静态链接进主程序。
 - 第一版插件核心不依赖 WebView；不能把任意第三方原生 UI 注入主窗口。
 
@@ -57,11 +57,11 @@
 | PLUG-PKG-004 | 0 | P0 | 当插件包被市场下载或离线导入时，系统必须先校验包 SHA-256、大小、固定发布者公钥签名和 Manifest 摘要，再进行解压；校验失败必须不留下可执行文件。 | done | `TestPluginSignatureRejectsTamperedPackage`、`TestPluginTrustAnchorPinned` |
 | PLUG-PKG-005 | 0 | P0 | 当解压插件包时，系统必须拒绝绝对路径、`..`、盘符、UNC、符号链接、硬链接、设备节点和越界路径，并限制文件数、总大小、单文件大小、深度和 JSON 大小。 | done | `TestPluginArchivePathTraversalAndLimits` |
 | PLUG-PKG-006 | 0 | P0 | 当第三方插件首次安装时，系统必须展示来源、发布者名称和公钥指纹并要求用户确认，随后固定公钥；当安装官方插件时，系统必须使用主程序内置官方发布者公钥验证并显示官方标识。 | done | `TestPluginPublisherKeyPinning`、`TestOfficialPluginEmbeddedKeyVerification`、`TestOfficialPluginSignatureAndTargetValidation` |
-| PLUG-PKG-007 | 0 | P1 | 当插件更新涉及密钥轮换时，更新包必须同时携带旧密钥和新密钥签名，或进入需要用户重新确认的重新安装流程；不能接受只有新密钥签名的静默更新。 | done | `TestPluginKeyRotationPolicy` |
+| PLUG-PKG-007 | 0 | P1 | 当插件更新涉及密钥轮换时，更新包必须同时携带旧密钥和新密钥签名；只有新密钥签名且包自身完整性有效的包默认拒绝，仅允许用户显式强制确认覆盖固定公钥并审计，不能接受静默更新。 | done | `TestPluginKeyRotationPolicy`、`TestPluginInstallMismatchPublisherKeyForceAndBoundaries` |
 | PLUG-PKG-008 | 0 | P1 | 当插件提供 SVG/PNG 图标、配置 Schema、README 和许可证时，系统必须限制资源大小、解析深度和控制字符，并只在允许的资源目录内加载；图标不可用时必须使用名称占位而不是阻塞入口。 | done | `TestPluginIconFallbackAndResourceLimits` |
 | PLUG-PKG-009 | 0 | P1 | 当用户选择离线插件包时，系统必须完成和在线安装相同的签名、权限、平台和压缩包检查，并记录离线安装来源；不允许绕过信任根。 | done | `TestPluginOfflineInstallUsesSameValidation` |
 | PLUG-PKG-010 | 2 | P1 | 当插件市场提供不同目标平台包时，系统必须只下载当前 `GOOS-GOARCH` 的包，并在缺少当前目标包时显示“不可用”，不得尝试加载其他平台二进制。 | done | `TestPluginMarketTargetSelection` |
-| PLUG-PKG-011 | 1 | P0 | 当第三方插件发布者公钥变化、来源变化或市场只声称“已验证”但包签名不匹配时，系统必须拒绝更新并保留旧版本；市场验证徽章不得替代本地固定公钥。 | done | `TestPluginMarketBadgeDoesNotReplacePinnedKey` |
+| PLUG-PKG-011 | 1 | P0 | 当第三方插件发布者公钥变化、来源变化或市场只声称“已验证”但包签名不匹配时，系统默认必须拒绝更新并保留旧版本，展示期望/实际 mismatch；只有用户显式强制确认来源/公钥不一致（包自身签名与摘要有效）才能更新并写 `trust_override` 审计；市场验证徽章不得替代本地固定公钥。 | done | `TestPluginMarketBadgeDoesNotReplacePinnedKey`、`TestPluginInstallMismatchSourceRequiresExplicitForce`、`TestPluginInstallMismatchPublisherKeyForceAndBoundaries`、`TestPluginOfflineInstallMismatchRequiresExplicitForce`、`TestPluginCatalogInstallSurfacesBackendMismatch` |
 | PLUG-PKG-012 | 1 | P0 | 当官方插件包签名由非官方密钥生成、缺少当前平台、或签名覆盖的 ID/版本/目标与 Manifest 不一致时，系统必须拒绝并显示官方校验失败原因。 | done | `TestOfficialPluginSignatureAndTargetValidation` |
 
 ## 3. 存储、安装与生命周期
@@ -136,12 +136,12 @@
 | PLUG-SEC-005 | 1 | P0 | 当插件尝试读取主机密码、私钥口令、原始私钥、主程序 API Key、MCP Token、主程序策略或 updater 配置时，系统必须返回 `permission_denied` 或能力不存在。 | done | `TestPluginHardDeniedCapabilities` |
 | PLUG-SEC-006 | 1 | P0 | 当插件执行会改变状态的动作时，审计必须记录插件 ID、版本、包摘要、工具/动作、脱敏参数、目标主机、授权权限、策略/审批结果、状态、耗时和错误码。 | done | `TestPluginAuditCoverageAndRedaction` |
 | PLUG-SEC-007 | 1 | P0 | 当插件安装、更新、回滚、启用、停用或卸载时，系统必须记录不含凭据/配置秘密的配置变更事件，并可追踪到发布者公钥指纹和来源。 | done | `TestPluginLifecycleAudit`、`TestPluginAuditRedactionAndEventPersistence` |
-| PLUG-SEC-008 | 1 | P1 | 当第三方插件没有提供签名、签名无效或发布者身份与首次安装不一致时，系统必须拒绝安装/启用并显示具体原因，不得提供“忽略签名”默认开关。 | done | `TestPluginSignatureEnforcement` |
+| PLUG-SEC-008 | 1 | P1 | 当第三方插件没有提供签名、签名无效或发布者身份与首次安装不一致时，系统必须拒绝安装/启用并显示具体原因，不得提供“忽略签名”默认开关；签名/内容/Manifest 篡改永远不可强制，仅来源或固定公钥不一致可由用户显式勾选强制确认并审计。 | done | `TestPluginSignatureEnforcement`、`TestPluginInstallMismatchPublisherKeyForceAndBoundaries` |
 | PLUG-SEC-009 | 1 | P1 | 当插件请求通知或剪贴板写入时，系统必须强制携带插件来源并在非用户触发的后台调用上按权限拒绝；剪贴板只保存用户可见动作产生的内容。 | done | `TestPluginNotificationAndClipboardConsent`、`TestPluginHostNotificationIncludesSource` |
 | PLUG-SEC-010 | 1 | P1 | 当运行第三方子进程时，系统必须显示其使用当前用户 OS 权限、并非强沙箱的事实，并拒绝把 Manifest 权限描述为对所有网络/文件访问的强制隔离。 | done | `TestPluginInstallConsentFlow`、[`docs/plugin-development.md`](plugin-development.md) |
 | PLUG-SEC-011 | 1 | P1 | 当插件崩溃或输出恶意错误时，主程序和日志不得泄漏环境变量、凭据、完整配置或未截断的第三方输出；错误在 UI 中有稳定错误码和脱敏摘要。 | done | `TestPluginErrorRedaction`、`TestPluginErrorFormattingStableCodeAndRedaction` |
 | PLUG-SEC-012 | 1 | P0 | 当插件安装记录显示来源时，系统必须区分“内置官方”“官方市场”“第三方已验证”和“第三方自签名”；这些标签只影响展示与官方内置公钥选择，不得绕过包签名和权限确认。 | done | `TestPluginTrustLabels`、`TestPluginCenterCardMetadataAndTrustLabels` |
-| PLUG-SEC-013 | 1 | P0 | 当第三方插件通过自建 API、callback 或第三方市场发布更新时，系统必须继续使用首次安装固定的发布者公钥校验包签名；更新源不能声明新的受信发布者或扩展权限。 | done | `TestThirdPartyUpdateUsesPinnedPublisher` |
+| PLUG-SEC-013 | 1 | P0 | 当第三方插件通过自建 API、callback 或第三方市场发布更新时，系统必须继续使用首次安装固定的发布者公钥校验包签名；更新源不能自行声明新的受信发布者或扩展权限。来源或固定公钥不一致默认拒绝，仅用户显式强制确认后可覆盖并写审计，自动更新不得强制确认。 | done | `TestThirdPartyUpdateUsesPinnedPublisher`、`TestPluginUpdateMismatchConsentForceAndSchedulerBoundary` |
 | PLUG-SEC-014 | 1 | P0 | 当官方插件更新时，系统必须使用内置官方插件公钥（或旧官方密钥批准的轮换链）验证；主程序 updater 公钥/私钥、官方市场索引密钥和官方插件包签名密钥必须彼此隔离。 | done | `TestOfficialPluginKeySeparation`、`TestPluginOfficialRotationInspectAndBundle` |
 
 ## 7. 插件更新系统
@@ -156,14 +156,14 @@
 | PLUG-UPD-006 | 2 | P1 | 当 provider 为 `local-directory` 时，系统必须支持离线目录检查，并完成与网络 provider 相同的版本、签名、平台和权限校验。 | done | `TestPluginLocalUpdateProvider` |
 | PLUG-UPD-007 | 2 | P0 | 当更新检查返回多个候选时，系统必须按 SemVer、渠道、当前 OS/Arch、minHostVersion、API 主版本和跳过版本筛选；不得把低版本、错误平台或更高 API 主版本当作可安装更新。 | done | `TestPluginUpdateCandidateSelection` |
 | PLUG-UPD-008 | 2 | P0 | 当更新包下载完成时，系统必须验证大小、SHA-256、发布者固定公钥签名、插件 ID、版本、目标平台和 Manifest 摘要；任何失败必须保留当前版本且隔离新包。 | done | `TestPluginUpdatePackageVerification`、`TestPluginCallbackManifestDigest` |
-| PLUG-UPD-009 | 2 | P0 | 当更新包通过验证时，系统必须展示权限 diff、版本说明、大小和签名状态；新增权限或新增后台能力必须等待用户确认，拒绝时不得切换版本。 | done | `TestPluginUpdatePermissionDiffRequiresConsent` |
+| PLUG-UPD-009 | 2 | P0 | 当更新包通过验证时，系统必须展示权限 diff、版本说明、大小和签名状态；新增权限、新增后台能力或来源/固定公钥 mismatch 必须等待用户显式确认（mismatch 需额外勾选强制确认），拒绝时不得切换版本。 | done | `TestPluginUpdatePermissionDiffRequiresConsent`、`TestPluginUpdateMismatchConsentRequiresExplicitForce` |
 | PLUG-UPD-010 | 2 | P0 | 当存在多个启用插件时，系统必须由主程序统一调度检查，默认每日检查、随机抖动、指数退避和并发限制；插件不得自己绕过调度器触发高频宿主请求。 | done | `TestPluginUpdateSchedulerJitterBackoff` |
 | PLUG-UPD-011 | 2 | P1 | 当用户打开插件中心更新页或执行“检查全部”时，系统必须显示每个 provider 的最后检查时间、结果、版本和错误；失败不能影响其他插件。 | done | `TestPluginUpdateCenterStatus`、`TestPluginUpdateCandidateMetadataPersists`、`TestPluginUpdateErrorPersists` |
 | PLUG-UPD-012 | 2 | P1 | 当用户切换全局或单插件自动检查/自动安装设置时，系统必须持久化并在后续启动恢复；第三方插件默认只检查不自动安装，新增权限永不自动安装。 | done | `TestPluginUpdatePreferencesPersistence` |
 | PLUG-UPD-013 | 2 | P0 | 当用户安装更新时，系统必须先在 staging 完成完整验证，再停止旧进程、原子切换版本、启动新版本并握手；新版本失败必须自动回滚旧版本且不要求重启主程序。 | done | `TestPluginUpdateAtomicInstallHealthAndRollback` |
 | PLUG-UPD-014 | 2 | P0 | 当插件更新被取消、网络断开、签名失败或磁盘空间不足时，旧版本必须继续运行，错误必须可恢复且不改变其他插件状态。 | done | `TestPluginUpdateFailureMatrix` |
 | PLUG-UPD-015 | 2 | P1 | 当插件更新源返回 ETag/Last-Modified 时，系统必须缓存和复用；网络错误、429、5xx 必须重试退避并最终进入可诊断状态，不能无限同步重试。 | done | `TestPluginUpdateCacheAndRetry`、`TestPluginUpdateCacheIgnoresDifferentURLAndGatewayRetry`、`TestPluginUpdateRetriesMidStreamNetworkFailure`、`TestPluginUpdateSchedulerExecutesBackoffRetry` |
-| PLUG-UPD-016 | 2 | P1 | 当插件更新涉及密钥轮换时，系统必须要求旧密钥和新密钥签名，并保留固定发布者审计；只有新密钥签名的包必须拒绝或进入重新安装流程。 | done | `TestPluginUpdateKeyRotation` |
+| PLUG-UPD-016 | 2 | P1 | 当插件更新涉及密钥轮换时，系统必须要求旧密钥和新密钥签名，并保留固定发布者审计；只有新密钥签名且包自身完整性有效的包默认拒绝，仅允许用户显式强制确认覆盖固定公钥并保留旧值与 `trust_override` 审计。 | done | `TestPluginUpdateKeyRotation`、`TestPluginUpdateMismatchConsentForceAndSchedulerBoundary` |
 | PLUG-UPD-017 | 2 | P1 | 当插件版本说明包含 Markdown/链接时，系统必须使用安全渲染、截断超长文本并显示来源和发布日期；不得执行说明内嵌 HTML/脚本或打开非 http/https 链接。 | done | `TestPluginUpdateNotesSafety` |
 
 ## 8. 插件市场与分发
@@ -205,7 +205,7 @@
 | PLUG-K8S-009 | 2 | P1 | 当打开资源详情时，面板必须按声明式分组展示 metadata、labels/annotations（脱敏）、conditions、containers 和关联事件，并对超限字段显示截断标记。 | done | `TestK8sResourceDetailLayoutAndLimits`、`TestK8sRelatedEventsFieldSelectorAndOrdering` |
 | PLUG-K8S-010 | 2 | P0 | 当远端缺少 `kubectl`、SSH 断开、缺少 `session:context`/`session:k8s-read`、认证失败、RBAC Forbidden、context 不存在、超时或不可达，或本地 kubeconfig 不存在、认证失败、API 版本不支持、429 时，面板必须保留可操作结构并显示对应可恢复错误；远端错误绝不静默回退本地集群。 | done | `TestK8sErrorAndRBACMatrix`、`TestRemoteManagerErrorsAndCloseCancellation`、`TestK8sRemoteDisconnectAndMissingPermissionNeverFallBack`、`TestK8sRemoteReadPermissionDeniedShowsPermissionRequired`、`TestHostRemoteSourceMethodsAndErrorMapping` |
 | PLUG-K8S-011 | 2 | P0 | 当面板隐藏、SSH 会话断开或插件停用时，系统必须暂停定时刷新、取消 list context 并释放远端请求或本地 Kubernetes 客户端；重连或重新打开后按该窗格当前会话刷新，不展示本地集群数据。 | done | `TestK8sPollingPauseCancelAndCleanup`、`TestK8sMultipleRemoteSessionsStayIsolated`、`TestK8sRemoteDisconnectAndMissingPermissionNeverFallBack`、`TestPluginDockRefreshesOnReconnectWithConnectedSession`、`TestPluginDockReconnectCancelsStaleDisconnectRefresh` |
-| PLUG-K8S-012 | 2 | P0 | 当插件处于 P0 阶段时，系统不得暴露 scale、restart、cordon、delete、exec、port-forward 或任何集群写动作；所有入口必须只读。 | done | `TestK8sP0HasNoMutationSurface` |
+| PLUG-K8S-012 | 2 | P0 | 当插件处于 P0 阶段时，系统不得暴露 scale、restart、cordon、delete、自动 exec、port-forward 或任何集群写动作；0.3 终端联动只允许经 `session:terminal-insert` 填入无换行建议命令并由用户回车执行，不得自动执行（详见 [`ears-k8s-redesign.md`](ears-k8s-redesign.md)）。 | done | `TestK8sP0HasNoMutationSurface`、`TestK8sTerminalInsertSingleContainerAndDetailActions`、`TestSessionTerminalInsertRejectsUnsafeText` |
 | PLUG-K8S-013 | 3 | P1 | 当后续开放集群变更时，插件必须通过宿主 `external-action/request` 提交 context/namespace/资源/动作/参数摘要，主程序完成用户确认与审计并发放一次性 lease 后才能执行；失败不得自动重试。 | done | `TestK8sMutationRequiresApprovalLeaseAndAudit` |
 | PLUG-K8S-014 | 3 | P1 | 当用户显式打开 Pod 日志时，系统必须限制返回字节/行数、取消旧日志流、提示日志可能包含敏感信息，并不得把完整日志写入持久化插件 state。 | done | `TestK8sPodLogExplicitBoundsAndRedaction` |
 | PLUG-K8S-015 | 2 | P0 | 当测试 K8s 插件时，必须使用 fake client 与 fake remote source 覆盖本地/远端 context、namespace、pagination、RBAC、API 版本、超时、取消、Secret 禁止、断线/缺权限不回退和 UI 错误，不依赖真实集群；另提供可选 kind 集成验证。 | done | `TestK8sPluginFakeClientSuite`、`TestRemoteManagerOverviewSelectionDetailAndLogs`、`TestK8sRemoteSessionUsesOnlyRemoteSource`、`TestK8sDuplexHostRemoteSession`、`scripts/plugin-k8s-kind-smoke.sh`、`.github/workflows/ci.yml` 可选 job |

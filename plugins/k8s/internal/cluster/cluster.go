@@ -33,16 +33,31 @@ type Config struct {
 	Namespace              string `json:"namespace"`
 	ShowAllNamespaces      bool   `json:"showAllNamespaces"`
 	RefreshIntervalSeconds int    `json:"refreshIntervalSeconds"`
+	ExecShell              string `json:"execShell,omitempty"`
+	LogTailLines           int    `json:"logTailLines,omitempty"`
 }
 
 func DefaultConfig() Config {
-	return Config{RefreshIntervalSeconds: 15}
+	return Config{RefreshIntervalSeconds: 15, ExecShell: "sh", LogTailLines: 100}
 }
 
 func (c Config) Normalize() Config {
 	c.KubeconfigPath = strings.TrimSpace(c.KubeconfigPath)
 	c.Context = strings.TrimSpace(c.Context)
 	c.Namespace = strings.TrimSpace(c.Namespace)
+	c.ExecShell = strings.ToLower(strings.TrimSpace(c.ExecShell))
+	if c.ExecShell != "sh" && c.ExecShell != "bash" {
+		c.ExecShell = "sh"
+	}
+	if c.LogTailLines <= 0 {
+		c.LogTailLines = 100
+	}
+	if c.LogTailLines < 10 {
+		c.LogTailLines = 10
+	}
+	if c.LogTailLines > 2000 {
+		c.LogTailLines = 2000
+	}
 	if c.KubeconfigPath == "" {
 		c.Namespace = ""
 		c.Context = ""
@@ -493,6 +508,40 @@ func (m *Manager) ViewData(ctx context.Context, kind string) (ViewData, error) {
 	return data, nil
 }
 
+// LoadRelatedPods returns Pods matching the selector for the selected
+// namespace. It shares the bounded list and cancellation rules of ViewData.
+func (m *Manager) LoadRelatedPods(ctx context.Context, namespace, labelSelector, fieldSelector string) ([]ResourceItem, bool, error) {
+	reqCtx, gen, ok := m.beginRequest(ctx)
+	if !ok {
+		return nil, false, context.Canceled
+	}
+	defer m.finishRequest(gen)
+	cluster, err := m.loadCluster(reqCtx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer cluster.Close()
+	allNamespacesNodeQuery := namespace == NamespaceAll && strings.Contains(fieldSelector, "spec.nodeName=")
+	if (namespace == "" || namespace == NamespaceAll) && !allNamespacesNodeQuery {
+		namespace = m.queryNamespace()
+		if namespace == "" {
+			return nil, false, &Error{Kind: ErrUnsupported, Op: "list related pods", Message: "select a namespace before listing related pods"}
+		}
+	}
+	items, truncated, listErr := cluster.LoadPodsWithSelectors(reqCtx, namespace, labelSelector, fieldSelector)
+	if !m.isCurrent(gen) {
+		return nil, false, context.Canceled
+	}
+	if listErr != nil {
+		return nil, false, listErr
+	}
+	if len(items) > 200 {
+		items = items[:200]
+		truncated = true
+	}
+	return items, truncated, nil
+}
+
 func (m *Manager) Detail(ctx context.Context, kind, namespace, name string) (ResourceDetail, error) {
 	if !ValidResourceKind(kind) {
 		return ResourceDetail{}, &Error{Kind: ErrUnsupported, Op: "get resource", Message: "resource type is not supported"}
@@ -523,7 +572,7 @@ func (m *Manager) Detail(ctx context.Context, kind, namespace, name string) (Res
 	return detail, nil
 }
 
-func (m *Manager) PodLogs(ctx context.Context, namespace, name string) (string, error) {
+func (m *Manager) PodLogs(ctx context.Context, namespace, name, container string) (string, error) {
 	if namespace == "" || namespace == NamespaceAll {
 		namespace = m.queryNamespace()
 		if namespace == "" {
@@ -540,7 +589,7 @@ func (m *Manager) PodLogs(ctx context.Context, namespace, name string) (string, 
 		return "", err
 	}
 	defer cluster.Close()
-	logs, err := cluster.PodLogs(reqCtx, namespace, name)
+	logs, err := cluster.PodLogs(reqCtx, namespace, name, container)
 	if err != nil {
 		return "", err
 	}

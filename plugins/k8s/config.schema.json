@@ -37,6 +37,21 @@
       "minimum": 5,
       "maximum": 120,
       "default": 15
+    },
+    "execShell": {
+      "type": "string",
+      "title": "Shell for terminal exec commands",
+      "description": "Shell used when inserting kubectl exec commands into the terminal. Use sh for broad compatibility with minimal containers.",
+      "enum": ["sh", "bash"],
+      "default": "sh"
+    },
+    "logTailLines": {
+      "type": "integer",
+      "title": "Terminal log tail lines",
+      "description": "Tail line count used in suggested kubectl logs -f terminal commands.",
+      "minimum": 10,
+      "maximum": 2000,
+      "default": 100
     }
   }
 }

@@ -173,6 +173,10 @@ type View struct {
 	Progress    float64         `json:"progress,omitempty"`
 	Total       float64         `json:"total,omitempty"`
 	Values      []float64       `json:"values,omitempty"`
+	Series      []Series        `json:"series,omitempty"`
+	Tabs        []Tab           `json:"tabs,omitempty"`
+	GridColumns int             `json:"gridColumns,omitempty"`
+	Format      string          `json:"format,omitempty"`
 	Children    []View          `json:"children,omitempty"`
 	Min         *float64        `json:"min,omitempty"`
 	Max         *float64        `json:"max,omitempty"`
@@ -184,18 +188,49 @@ type Option struct {
 	Label string `json:"label"`
 }
 
+// Series is one bounded line of a chart. Tone selects a semantic palette
+// color; plugins never pass raw colors.
+type Series struct {
+	Label  string    `json:"label,omitempty"`
+	Tone   string    `json:"tone,omitempty"`
+	Values []float64 `json:"values,omitempty"`
+}
+
+// Tab is one entry of a horizontally scrollable tab bar. View.Value holds
+// the active tab value. Tabs with an action emit it through the standard
+// action event path.
+type Tab struct {
+	Value    string `json:"value"`
+	Label    string `json:"label,omitempty"`
+	Badge    string `json:"badge,omitempty"`
+	Tone     string `json:"tone,omitempty"`
+	ActionID string `json:"actionId,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
 type Item struct {
-	ID          string      `json:"id,omitempty"`
-	Title       string      `json:"title,omitempty"`
-	Subtitle    string      `json:"subtitle,omitempty"`
-	Description string      `json:"description,omitempty"`
-	Value       string      `json:"value,omitempty"`
-	Badge       string      `json:"badge,omitempty"`
-	Tone        string      `json:"tone,omitempty"`
-	ActionID    string      `json:"actionId,omitempty"`
-	Disabled    bool        `json:"disabled,omitempty"`
-	Checked     bool        `json:"checked,omitempty"`
-	Fields      []ItemField `json:"fields,omitempty"`
+	ID          string       `json:"id,omitempty"`
+	Title       string       `json:"title,omitempty"`
+	Subtitle    string       `json:"subtitle,omitempty"`
+	Description string       `json:"description,omitempty"`
+	Value       string       `json:"value,omitempty"`
+	Badge       string       `json:"badge,omitempty"`
+	Tone        string       `json:"tone,omitempty"`
+	ActionID    string       `json:"actionId,omitempty"`
+	Disabled    bool         `json:"disabled,omitempty"`
+	Checked     bool         `json:"checked,omitempty"`
+	Fields      []ItemField  `json:"fields,omitempty"`
+	Actions     []ItemAction `json:"actions,omitempty"`
+}
+
+// ItemAction is one compact button in a list row's action column. The host
+// attaches the owning item's ID to the resulting UI event.
+type ItemAction struct {
+	ID       string `json:"id,omitempty"`
+	Label    string `json:"label"`
+	ActionID string `json:"actionId"`
+	Tone     string `json:"tone,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 type ItemField struct {

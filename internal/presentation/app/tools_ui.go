@@ -33,28 +33,11 @@ func parseHostPort(v, defPort string) (string, int, error) {
 }
 
 func (a *app) activeDockMode(key string) string {
-	if a == nil {
+	if a == nil || key == "" {
 		return ""
 	}
-	if a.sessionDockMode[key] == "history" && a.historyDockOpen[key] {
-		return "history"
-	}
-	if a.sessionDockMode[key] == "ai" && a.aiDockOpen[key] && a.aiAssistantEnabled() {
-		return "ai"
-	}
-	if a.sessionDockMode[key] == "tunnel" && a.tunnelDockOpen[key] {
-		return "tunnel"
-	}
-	if mode := a.sessionDockMode[key]; strings.HasPrefix(mode, "plugin:") {
-		if a.pluginContributionActive(strings.TrimPrefix(mode, "plugin:")) {
-			return mode
-		}
-		return ""
-	}
-	if p := a.filePanels[key]; p != nil && p.open {
-		return "files"
-	}
-	return ""
+	a.normalizeDockStack(key)
+	return a.sessionDockMode[key]
 }
 
 func (a *app) sessionDockOpenForKey(key string) bool {
@@ -91,13 +74,13 @@ func (a *app) showTunnelDock(key string) {
 	if a.activeDockMode(key) == "tunnel" {
 		return
 	}
-	a.pluginPauseDock(key)
 	if a.connections() == nil || !a.connections().HasTransport(key) {
 		ui.Current().Toast(uiT179)
 		return
 	}
+	a.pluginPauseDock(key)
 	a.tunnelDockOpen[key] = true
-	a.sessionDockMode[key] = "tunnel"
+	a.pushDockMode(key, dockModeTunnel)
 	if a.tunnelFormPane != key {
 		a.resetTunnelForm()
 		a.tunnelFormPane = key
@@ -107,18 +90,8 @@ func (a *app) showTunnelDock(key string) {
 }
 
 func (a *app) closeTunnelDock(key string) {
-	delete(a.tunnelDockOpen, key)
-	if a.sessionDockMode[key] == "tunnel" {
-		if a.aiDockOpen[key] && a.aiAssistantEnabled() {
-			a.sessionDockMode[key] = "ai"
-		} else if a.filePanelOpenForKey(key) {
-			a.sessionDockMode[key] = "files"
-		} else if a.historyDockOpen[key] {
-			a.sessionDockMode[key] = "history"
-		} else {
-			delete(a.sessionDockMode, key)
-		}
-	}
+	a.removeDockMode(key, dockModeTunnel)
+	a.syncPluginDockActivity()
 	a.touchFilePanelLayout()
 }
 
@@ -162,6 +135,7 @@ func (a *app) sessionDock() {
 						}
 					})
 				})
+				a.smallIconButton(iconX, uiT1274, func() { a.closeCurrentDock(key) })
 			})
 			switch {
 			case strings.HasPrefix(mode, "plugin:"):
@@ -194,12 +168,12 @@ func (a *app) sessionDockTab(label, visible string, icon *ui.SVG, active bool, o
 }
 
 func (a *app) showFilesDock(key string) {
-	a.pluginPauseDock(key)
 	if p := a.filePanels[key]; p != nil && p.open {
-		if a.sessionDockMode[key] != "files" {
-			a.sessionDockMode[key] = "files"
-			a.touchFilePanelLayout()
+		if a.activeDockMode(key) != "files" {
+			a.pluginPauseDock(key)
+			a.pushDockMode(key, dockModeFiles)
 		}
+		a.touchFilePanelLayout()
 		return
 	}
 	a.openSFTPForPane(key)
@@ -285,7 +259,6 @@ func (a *app) tunnelSessionPanel(key string) {
 				if len(snapshots) > 0 {
 					a.outlineButton(uiT062, func() { a.stopAllTunnels(key) })
 				}
-				a.smallIconButton(iconX, uiT067, func() { a.closeTunnelDock(key) })
 			})
 			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(12)).Children(func() {
@@ -531,14 +504,7 @@ func (a *app) stopTunnelsFor(key string) {
 	if a.services != nil && a.services.Tunnels != nil {
 		_ = a.services.Tunnels.Stop(key)
 	}
-	delete(a.tunnelDockOpen, key)
-	if a.sessionDockMode[key] == "tunnel" {
-		if a.aiDockOpen[key] && a.aiAssistantEnabled() {
-			a.sessionDockMode[key] = "ai"
-		} else {
-			delete(a.sessionDockMode, key)
-		}
-	}
+	a.removeDockMode(key, dockModeTunnel)
 	a.tunnelVersion.Set(a.tunnelVersion.Peek() + 1)
 }
 

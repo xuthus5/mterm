@@ -116,8 +116,40 @@ type preparedUpdate struct {
 	Manifest         plugin.Manifest
 	AddedPermissions []string
 	AddedBackground  bool
+	Mismatches       []application.PluginInstallMismatch
 	Size             int64
 	CreatedAt        time.Time
+}
+
+func forceMismatchRequest(values []bool) bool {
+	return len(values) > 0 && values[0]
+}
+
+func publisherMismatch(expected, actual, message string) application.PluginInstallMismatch {
+	return application.PluginInstallMismatch{
+		Kind: application.PluginInstallMismatchPublisherKey, Message: message,
+		Expected: expected, Actual: actual,
+		ExpectedFingerprint: plugin.PublisherFingerprint(expected), ActualFingerprint: plugin.PublisherFingerprint(actual),
+	}
+}
+
+func sourceMismatch(expected, actual string) application.PluginInstallMismatch {
+	return application.PluginInstallMismatch{
+		Kind: application.PluginInstallMismatchSource, Message: "插件来源与首次安装记录不一致",
+		Expected: expected, Actual: actual,
+	}
+}
+
+func describeMismatches(mismatches []application.PluginInstallMismatch) string {
+	parts := make([]string, 0, len(mismatches))
+	for _, item := range mismatches {
+		part := item.Kind + ": " + item.Message
+		if item.Expected != "" || item.Actual != "" {
+			part += " (expected=" + item.Expected + ", actual=" + item.Actual + ")"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "; ")
 }
 
 type Manager struct {
@@ -669,15 +701,35 @@ func (m *Manager) Inspect(ctx context.Context, path string) (application.PluginP
 	if err := ctx.Err(); err != nil {
 		return application.PluginPackagePreview{}, err
 	}
-	parsed, officialErr := ReadPackage(path, m.config.Target, m.officialKey())
-	trust := plugin.TrustOfficial
-	if officialErr != nil {
-		var err error
-		parsed, err = ReadPackage(path, m.config.Target, "")
+	parsed, err := ReadPackage(path, m.config.Target, "")
+	if err != nil {
+		return application.PluginPackagePreview{}, err
+	}
+	var mismatches []application.PluginInstallMismatch
+	existing, lookupErr := m.repo.PluginInstallation(parsed.Preview.ID)
+	if lookupErr == nil {
+		if strings.TrimSpace(existing.PinnedPublisherKey) == "" {
+			return application.PluginPackagePreview{}, errors.New("已安装插件缺少固定发布者公钥")
+		}
+		var keyMismatch *PublisherKeyMismatch
+		parsed, keyMismatch, err = readPackageLenient(path, m.config.Target, existing.PinnedPublisherKey)
 		if err != nil {
 			return application.PluginPackagePreview{}, err
 		}
-		trust = plugin.TrustThirdParty
+		if keyMismatch != nil {
+			mismatches = append(mismatches, publisherMismatch(
+				existing.PinnedPublisherKey, keyMismatch.Actual,
+				"插件发布者公钥与已固定信任根不一致，缺少固定公钥的轮换签名",
+			))
+		}
+	} else if !errors.Is(lookupErr, domain.ErrNotFound) {
+		return application.PluginPackagePreview{}, lookupErr
+	} else if officialParsed, officialMismatch, officialErr := readPackageLenient(path, m.config.Target, m.officialKey()); officialErr == nil && officialMismatch == nil {
+		parsed = officialParsed
+	}
+	trust := plugin.TrustThirdParty
+	if len(mismatches) == 0 && parsed.PublisherKey == m.officialKey() {
+		trust = plugin.TrustOfficial
 	}
 	displayKey := parsed.PublisherKey
 	if parsed.RotatedKey != "" {
@@ -687,7 +739,7 @@ func (m *Manager) Inspect(ctx context.Context, path string) (application.PluginP
 		Path: path, Manifest: parsed.Preview, PackageDigest: parsed.PackageDigest,
 		PackageSize: fileSize(path), PublisherKey: parsed.PublisherKey,
 		PublisherFingerprint: plugin.PublisherFingerprint(displayKey), Trust: trust,
-		RotatedPublisherKey: parsed.RotatedKey,
+		RotatedPublisherKey: parsed.RotatedKey, Mismatches: mismatches,
 	}, nil
 }
 
@@ -724,18 +776,15 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 	hasExisting := false
 	if known != nil {
 		existing, hasExisting = *known, true
-	} else {
-		// The package ID is only known after parsing, so first inspect with the
-		// caller-supplied expected key, then resolve installation by ID.
-	}
-	expectedKey := strings.TrimSpace(req.PublisherKey)
-	if hasExisting {
 		if strings.TrimSpace(existing.PinnedPublisherKey) == "" {
 			return plugin.Installation{}, errors.New("已安装插件缺少固定发布者公钥")
 		}
+	}
+	expectedKey := strings.TrimSpace(req.PublisherKey)
+	if hasExisting {
 		expectedKey = existing.PinnedPublisherKey
 	}
-	parsed, err := ReadPackage(req.Path, m.config.Target, expectedKey)
+	parsed, keyMismatch, err := readPackageLenient(req.Path, m.config.Target, expectedKey)
 	if err != nil {
 		return plugin.Installation{}, err
 	}
@@ -750,7 +799,7 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 				return plugin.Installation{}, errors.New("已安装插件缺少固定发布者公钥")
 			}
 			expectedKey = existing.PinnedPublisherKey
-			parsed, err = ReadPackage(req.Path, m.config.Target, expectedKey)
+			parsed, keyMismatch, err = readPackageLenient(req.Path, m.config.Target, expectedKey)
 			if err != nil {
 				return plugin.Installation{}, err
 			}
@@ -764,27 +813,26 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 	if expectedVersion := strings.TrimSpace(req.ExpectedVersion); expectedVersion != "" && parsed.Preview.Version != expectedVersion {
 		return plugin.Installation{}, errors.New("插件包版本与预期不一致")
 	}
-	if !hasExisting {
-		if parsed.PublisherKey == m.officialKey() {
-			// Built-in official publisher key is the trust anchor.
-		} else {
-			if expectedKey == "" || !req.ConfirmedPublisher {
-				return plugin.Installation{}, fmt.Errorf("第三方插件需要用户确认发布者公钥指纹 %s", plugin.PublisherFingerprint(parsed.PublisherKey))
-			}
-			if expectedKey != parsed.PublisherKey {
-				return plugin.Installation{}, errors.New("插件发布者公钥与确认值不一致")
-			}
+	var mismatches []application.PluginInstallMismatch
+	if keyMismatch != nil {
+		message := "插件发布者公钥与已固定信任根不一致，缺少固定公钥的轮换签名"
+		if !hasExisting {
+			message = "插件发布者公钥与声明的发布者公钥不一致"
 		}
+		mismatches = append(mismatches, publisherMismatch(expectedKey, keyMismatch.Actual, message))
 	}
-	if hasExisting && req.PublisherKey != "" && req.PublisherKey != existing.PinnedPublisherKey && req.PublisherKey != parsed.RotatedKey {
-		return plugin.Installation{}, errors.New("插件发布者公钥与已固定信任根不一致")
+	if hasExisting && req.PublisherKey != "" && req.PublisherKey != existing.PinnedPublisherKey && req.PublisherKey != parsed.RotatedKey && keyMismatch == nil {
+		mismatches = append(mismatches, publisherMismatch(existing.PinnedPublisherKey, req.PublisherKey, "请求声明的发布者公钥与已固定信任根不一致"))
 	}
-	official := parsed.PublisherKey == m.officialKey() || (hasExisting && existing.Trust.Official())
-	if !official && req.Trust.Official() {
-		return plugin.Installation{}, errors.New("非官方公钥不能声明官方信任标签")
+	sourceConflict := false
+	if hasExisting && req.Source != "" && existing.Source != "" && req.Source != existing.Source {
+		sourceConflict = true
+		mismatches = append(mismatches, sourceMismatch(existing.Source, req.Source))
 	}
-	if hasExisting && req.Source != "" && existing.Source != "" && req.Source != existing.Source && !req.Bundled {
-		return plugin.Installation{}, errors.New("插件更新来源与首次安装记录不一致")
+	if !hasExisting && parsed.PublisherKey != m.officialKey() {
+		if expectedKey == "" || !req.ConfirmedPublisher {
+			return plugin.Installation{}, fmt.Errorf("第三方插件需要用户确认发布者公钥指纹 %s", plugin.PublisherFingerprint(parsed.PublisherKey))
+		}
 	}
 	permissions, err := plugin.NormalizePermissions(parsed.Preview.Permissions)
 	if err != nil {
@@ -827,6 +875,19 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 		}
 		return plugin.Installation{}, errors.New("同一插件版本不能使用不同包摘要覆盖安装")
 	}
+	forced := len(mismatches) > 0 && req.ForceMismatch
+	if len(mismatches) > 0 && !req.ForceMismatch {
+		return plugin.Installation{}, &application.PluginInstallMismatchRequired{PluginID: parsed.Preview.ID, Mismatches: append([]application.PluginInstallMismatch(nil), mismatches...)}
+	}
+	finalKey := parsed.PublisherKey
+	if parsed.RotatedKey != "" {
+		finalKey = parsed.RotatedKey
+	}
+	forcedKeyChange := forced && (keyMismatch != nil || (hasExisting && finalKey != existing.PinnedPublisherKey))
+	official := parsed.PublisherKey == m.officialKey() || (hasExisting && existing.Trust.Official() && !forcedKeyChange)
+	if !official && req.Trust.Official() && !forcedKeyChange {
+		return plugin.Installation{}, errors.New("非官方公钥不能声明官方信任标签")
+	}
 	trust := plugin.TrustThirdParty
 	switch {
 	case req.Trust == plugin.TrustOfficialMarket:
@@ -838,6 +899,9 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 	}
 	if hasExisting {
 		trust = existing.Trust
+	}
+	if forced && finalKey != m.officialKey() {
+		trust = plugin.TrustThirdParty
 	}
 	now := m.now()
 	contentDigest, _ := packageContentDigest(parsed.Files)
@@ -869,6 +933,9 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 		item.AutomaticChecks = existing.AutomaticChecks
 		item.AutomaticInstall = existing.AutomaticInstall
 		item.Source = existing.Source
+		if forced && sourceConflict && req.Source != "" {
+			item.Source = req.Source
+		}
 		item.Bundled = existing.Bundled || req.Bundled
 		item.PreviousVersion = existing.ActiveVersion
 		item.PreviousPublisherKey = existing.PinnedPublisherKey
@@ -883,6 +950,13 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 	if parsed.RotatedKey != "" {
 		item.PinnedPublisherKey = parsed.RotatedKey
 		item.PublisherFingerprint = plugin.PublisherFingerprint(parsed.RotatedKey)
+	}
+	if forced {
+		if finalKey != m.officialKey() {
+			item.Bundled = false
+		} else if sourceConflict && req.Source != "bundled" {
+			item.Bundled = false
+		}
 	}
 
 	if err := m.checkDiskSpace(parsed); err != nil {
@@ -901,6 +975,9 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 		if err := m.repo.PutPluginInstallation(item); err != nil {
 			rollbackDir()
 			return plugin.Installation{}, err
+		}
+		if forced {
+			m.recordLifecycle(item, "trust_override", "success", "forced install mismatch: "+describeMismatches(mismatches))
 		}
 		m.recordLifecycle(item, "install", "success", "fresh install")
 		m.notifyChange()
@@ -994,6 +1071,20 @@ func (m *Manager) installUnlocked(ctx context.Context, req application.PluginIns
 		newFingerprint := item.PublisherFingerprint
 		detail += "; publisher key rotated " + oldFingerprint + " -> " + newFingerprint
 		m.recordLifecycle(item, "key_rotation", "success", "publisher key "+oldFingerprint+" -> "+newFingerprint)
+	}
+	if forced {
+		oldFingerprint := existing.PublisherFingerprint
+		if oldFingerprint == "" {
+			oldFingerprint = plugin.PublisherFingerprint(existing.PinnedPublisherKey)
+		}
+		overrideDetail := "forced update mismatch: " + describeMismatches(mismatches) + "; pub " + oldFingerprint + " -> " + item.PublisherFingerprint + "; source " + existing.Source + " -> " + item.Source
+		m.recordLifecycle(item, "trust_override", "success", overrideDetail)
+		if finalKey != existing.PinnedPublisherKey {
+			detail += "; forced publisher key override"
+		}
+		if sourceConflict {
+			detail += "; forced source change"
+		}
 	}
 	m.recordLifecycle(item, "update", "success", detail)
 	m.notifyChange()

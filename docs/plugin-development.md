@@ -87,6 +87,7 @@ LICENSE
 | `system:read` | 披露本机资源指标读取 | 中 |
 | `network` | 披露外部网络访问（首版不强隔离） | 中 |
 | `external-action:request` | 提交外部动作计划，由宿主审批并发放一次性 lease | 高 |
+| `session:terminal-insert` | 仅将无换行/控制字符的建议命令填入当前插件会话终端，不自动回车或执行 | 中 |
 
 风险等级由宿主定义，插件不能通过请求参数、自报字段或 `Tools` 元数据降低风险。
 
@@ -112,6 +113,7 @@ stdin/stdout 使用换行分隔 JSON-RPC 2.0，每帧不超过 4 MiB，必须是
 ```text
 host.hosts.list           host.session.get
 host.session.system.snapshot   host.session.kubectl
+host.session.terminal.insert
 host.storage.get          host.storage.set          host.storage.delete      host.storage.list
 host.secrets.get          host.secrets.set          host.secrets.delete
 host.notify               host.clipboard.write      host.links.open
@@ -129,17 +131,19 @@ host.action.request       host.action.complete
 - 远端返回经大小上限、UTF-8、控制字符和脱敏处理；失败返回结构化 `reason`（如 `session_disconnected`、`kubectl_missing`、`kubectl_forbidden`），插件必须显示远端不可用状态，不得静默改用本地数据。
 - 本地 Shell 会话没有 SSH 传输；需要本机数据的插件应检测 `SessionInfo.remote == false` 后使用自己的本机实现，而不是请求上述宿主方法。
 
+`host.session.terminal.insert` 同时服务已绑定的本地 Shell 与远端 SSH 会话，必须同时拥有 `session:context` 与 `session:terminal-insert`。请求只包含 `sessionKey` 与建议命令文本；宿主校验当前插件确已绑定该会话窗格、远端会话仍连接、终端存在且不处于 alternate screen，文本必须为合法 UTF-8、最长 1024 字节且不含任何控制字符或换行。宿主只调用 `Terminal.Paste`（bracketed paste）并聚焦终端，绝不自动发送回车，因此命令仍需用户检查后主动执行；失败返回 `terminal_unavailable`、`terminal_busy`、`session_mismatch`、`session_disconnected` 或 `invalid_text`。宿主审计只记录文本长度与会话信息，不记录完整命令。
+
 ## 4. 声明式 UI
 
 `plugin.ui.call` 的参数是 `UIRequest`：`action` 为 `open`、`event` 或 `config`；`entryId` 标识 Manifest 入口；`session` 只包含宿主显式传入的当前会话元数据，不包含终端缓冲区。`session.remote` 表示当前窗格是否为 SSH 会话：即使插件未获授 `session:context` 导致 `hostId`/`hostName`/`connected` 被剥离，`remote` 仍会保留，插件据此避免把远端会话误判成本机。返回值是 `UIResponse`，其中 `view` 是声明式 `View` 树。
 
-支持的组件：`page`、`section`、`row`、`stack`、`card`、`text`、`markdown`、`code`、`log`、`list`、`table`、`status`、`progress`、`badge`、`form`、`text_input`、`textarea`、`select`、`switch`、`number`、`button`、`toolbar`、`confirm`、`empty`、`banner`、`error`。
+支持的组件：`page`、`section`、`row`、`stack`、`grid`、`card`、`stat`、`chart`、`tabs`、`text`、`markdown`、`code`、`log`、`list`、`table`、`status`、`progress`、`badge`、`form`、`text_input`、`textarea`、`select`、`switch`、`number`、`button`、`toolbar`、`confirm`、`empty`、`banner`、`error`。
 
 宿主在面板可见期间按 `RefreshMs` 发送 `event.kind="refresh"`；用户点击按钮或提交表单时发送 `event.kind="action"` 并携带 `action` 与 `value`。按钮使用 `actionId` 时，宿主会把表单值包装进 `value`；使用 `method` 时，宿主直接以 `method` 作为 action、以 `methodArgs` 作为 `value`。只有用户动作调用期间的宿主通知/剪贴板请求会被视为交互式，定时刷新不授予交互式宿主能力。
 
 刷新返回 `View` 快照时，宿主会按结构签名对比：组件类型、层级、表单选项和表格列不变时，只在原节点上更新文本、状态、进度、按钮标签/禁用态和表格单元格，不重建整个 dock，也不会重置滚动位置。新增/移除组件或列定义变化时只重建内容区，并使用 `ScrollState` 保留滚动位置；插件应保持稳定的组件结构与列定义以减少局部重建。插件无需实现额外的增量协议。
 
-限制：最多 1000 节点、24 层嵌套、64 KiB 文本、500 个列表项、32 列、256 个子节点、60 个趋势点。组件不能指定颜色、字体、任意像素布局或原生控件；宿主统一使用应用字体、主题、焦点环、列表裁剪和 Tooltip。`progress.values` 会按当前主题绘制有界 sparkline，用于 CPU/内存等趋势；列宽、趋势值、动作参数和禁用状态都会被宿主再次校验。动作只能通过 `ActionID`/`Method` 返回标准 `UIEvent`，未知动作会被拒绝。`RefreshMs` 在 500–600000 ms 之间；仅当面板可见时宿主才刷新，切换工具坞、切换窗格、最小化或隐藏窗口会暂停定时器、取消请求并在恢复后刷新。
+限制：最多 1000 节点、24 层嵌套、64 KiB 文本、500 个列表项、32 列、256 个子节点、60 个趋势点、4 条图表序列、32 个页签、每个列表项最多 4 个操作按钮。组件不能指定颜色、字体、任意像素布局或原生控件；宿主统一使用应用字体、主题、焦点环、列表裁剪和 Tooltip。`grid` 默认按 138 DIP 最小列宽自适应排成多列，`gridColumns` 可显式指定 1–8 列；`stat` 绘制指标卡（`label`、`text`/`value`、`description`、`hint`、`tone`、`progress`/`total`、`values` sparkline）；`chart` 绘制多序列折线与渐变面积图，`series` 最多 4 条、每条最多 60 点，`format` 支持 `number`、`percent`、`bytes`、`rate` 并用于坐标轴与图例数值格式化，`min`/`max` 可固定纵轴范围；`tabs` 绘制横向滚动页签条，`value` 为当前页签，每个页签可带 `label`、`badge`、`tone`、`actionId` 与 `disabled`；列表项可用 `actions` 提供固定宽度右侧操作列，点击时宿主把所属 `itemId` 放进标准动作事件。`progress.values` 与 `stat.values` 会按当前主题绘制有界 sparkline。语义颜色只能通过 `tone`（`success`、`warning`、`danger`、`accent` 等）选择，不能传入任意颜色。列宽、趋势值、动作参数和禁用状态都会被宿主再次校验。动作只能通过 `ActionID`/`Method` 返回标准 `UIEvent`，未知动作会被拒绝。`RefreshMs` 在 500–600000 ms 之间；仅当面板可见时宿主才刷新，切换工具坞、切换窗格、最小化或隐藏窗口会暂停定时器、取消请求并在恢复后刷新。
 
 配置 Schema 支持 JSON Schema 的有界子集：根必须是 `object`，`additionalProperties: false`，字段类型 `string|integer|number|boolean`，并支持 `required`、`default`、`enum`、`minimum`、`maximum`、`minLength`、`maxLength`、`pattern`、`secret`。宿主自动生成表单并再次校验；插件必须把配置看作不可信输入。
 
@@ -173,17 +177,17 @@ Markdown 只使用宿主安全解析器；链接只能在用户点击且插件�
 }
 ```
 
-更新源只是候选来源：下载后主程序仍会验证大小、SHA-256、固定发布者公钥签名、插件 ID、版本、目标平台和 Manifest 摘要（索引或 callback 提供 `manifestDigest` 时强制比对）。更新默认只检查不自动安装；新增权限或新增后台能力必须展示权限 diff 并等待用户确认，拒绝时旧版本保持不变。新版本在 staging 验证后原子切换；启动/握手失败自动回滚到上一版本且只通知一次。网络错误、429/5xx 有有界退避，调度器会按退避时间真正重试，但不会无限重试。
+更新源只是候选来源：下载后主程序仍会验证大小、SHA-256、固定发布者公钥签名、插件 ID、版本、目标平台和 Manifest 摘要（索引或 callback 提供 `manifestDigest` 时强制比对）。更新默认只检查不自动安装；新增权限或新增后台能力必须展示权限 diff 并等待用户确认，拒绝时旧版本保持不变。若候选包自身签名/摘要有效但来源或固定发布者公钥与本地记录不一致，默认拒绝并在确认框展示 mismatch；后台自动更新不会自动强制确认，只有用户显式勾选强制确认后才能更新并写 `trust_override` 审计。新版本在 staging 验证后原子切换；启动/握手失败自动回滚到上一版本且只通知一次。网络错误、429/5xx 有有界退避，调度器会按退避时间真正重试，但不会无限重试。
 
 主程序内置的官方插件包同样遵循上述规则：更高版本可以作为更新候选，但新增权限必须通过更新确认对话框逐项批准；调度器和自动安装路径在检测到权限扩张时只会等待确认，不会自动授权。
 
 ## 6. 签名、信任与发布
 
 - 发布者使用独立 Ed25519 密钥对；主程序 updater 私钥、官方插件发布者私钥、官方市场索引私钥彼此独立。
-- 第三方首次安装显示发布者名称、公钥指纹并要求用户确认，随后将公钥固定到安装记录；更新必须由同一固定公钥签名。
+- 第三方首次安装显示发布者名称、公钥指纹并要求用户确认，随后将公钥固定到安装记录；更新默认必须由同一固定公钥签名。
 - 官方插件由主程序内置官方发布者公钥验证；市场索引由独立官方市场公钥签名。市场“已验证”徽章不替代本地固定公钥。
 - 签名覆盖协议版本、插件 ID/版本、目标平台、Manifest 摘要、内容摘要与发布者公钥；包摘要和大小由市场/更新索引与安装流程再次核对。
-- 密钥轮换包必须由新密钥签名并由旧固定密钥 countersign，否则拒绝并要求卸载后重新信任安装。轮换会记录旧/新公钥指纹审计。
+- 密钥轮换包必须由新密钥签名并由旧固定密钥 countersign，否则默认拒绝；若包自身签名/摘要有效但来源或固定公钥不一致，只能由用户在确认框主动勾选显式强制确认后覆盖，并保留旧值、降级为第三方信任及记录审计。内容/Manifest 篡改、无效主签名或无效轮换签名永远不可通过强制确认绕过；市场索引签名/来源 ID 完整性校验也不可绕过。
 - 包内可执行文件必须在 `bin/`，解压前校验路径、类型、大小、深度、压缩比、JSON/SVG/PNG 资源和控制字符；拒绝 `..`、绝对路径、盘符、UNC、符号链接、硬链接、设备节点和 Windows 保留名。
 - 发布脚本 `scripts/build-official-plugins.sh` 需要环境变量 `MTERM_OFFICIAL_PLUGIN_PRIVATE_KEY` 与 `MTERM_OFFICIAL_MARKET_PRIVATE_KEY`；私钥不得提交到仓库。
 
@@ -217,7 +221,7 @@ go run ./cmd/mterm
 ## 8. 兼容性与迁移
 
 - v1 添加字段时，插件和宿主都必须忽略未知字段；不能依赖字段顺序或额外 JSON 字段。
-- 当前 v1 新增的 `SessionInfo.remote`、`host.session.system.snapshot` 与 `host.session.kubectl` 均为可忽略的向后兼容扩展；旧宿主会返回 `method_not_found`，插件应显示不可用而不是回退错误的数据源。
+- 当前 v1 新增的 `SessionInfo.remote`、`host.session.system.snapshot`、`host.session.kubectl`、`host.session.terminal.insert`、`grid`/`stat`/`chart`/`tabs` 与列表项 `actions` 均为可忽略的向后兼容扩展；旧宿主会返回 `method_not_found` 或拒绝未知组件，插件应显示不可用而不是回退错误的数据源或执行危险替代操作。
 - 删除字段、改变已有字段语义、改变 RPC 方法或 UI 组件约束时升级主版本，不进行最佳努力加载。
 - `minHostVersion` 建议使用当前应用最低版本；宿主升级时不会自动授予新增权限，也不会自动把内置官方插件降级到更旧版本。
 - 官方内置包随应用资源分发但默认禁用；用户手动安装/启用后才激活。卸载后可从内置包重新安装，但不会在下次启动时自动恢复。

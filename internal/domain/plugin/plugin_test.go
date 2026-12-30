@@ -172,6 +172,7 @@ func TestPluginSemVerAndCandidateSelection(t *testing.T) {
 func TestPluginPermissionCatalog(t *testing.T) {
 	required := []string{
 		PermissionHostsRead, PermissionSessionContext, PermissionSessionSystemRead, PermissionSessionK8sRead,
+		PermissionSessionTerminalInsert,
 		PermissionSSHExecute, PermissionSFTPWrite, PermissionTunnelsManage, PermissionSecretsSelf,
 		PermissionClipboardWrite, PermissionLinksOpen,
 	}

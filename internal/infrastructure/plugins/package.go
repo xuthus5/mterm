@@ -66,25 +66,49 @@ type ParsedPackage struct {
 	RotatedKey    string
 }
 
+// PublisherKeyMismatch reports a package whose own signature and digests are
+// valid, but whose signer differs from the locally expected publisher key
+// without a valid countersignature from that pinned key.
+type PublisherKeyMismatch struct {
+	Expected string
+	Actual   string
+}
+
+func (e *PublisherKeyMismatch) Error() string {
+	return fmt.Sprintf("插件发布者公钥不匹配；新公钥 %s 缺少固定公钥 %s 的轮换签名", e.Actual, e.Expected)
+}
+
 // ReadPackage reads a plugin package into memory, validates every path and
 // resource before extraction, and verifies its manifest, digest and Ed25519
 // publisher signature. When expectedKey is set, a package signed by a different
 // key is accepted only when the pinned key countersigns the rotation statement.
 func ReadPackage(path string, expectedTarget, expectedKey string) (ParsedPackage, error) {
+	parsed, _, err := readPackage(path, expectedTarget, expectedKey, true)
+	return parsed, err
+}
+
+// readPackageLenient still requires a fully self-consistent package and a
+// valid primary Ed25519 signature. Only a missing rotation countersignature
+// from expectedKey is returned as a structured mismatch instead of an error.
+func readPackageLenient(path, expectedTarget, expectedKey string) (ParsedPackage, *PublisherKeyMismatch, error) {
+	return readPackage(path, expectedTarget, expectedKey, false)
+}
+
+func readPackage(path string, expectedTarget, expectedKey string, strictKey bool) (ParsedPackage, *PublisherKeyMismatch, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return ParsedPackage{}, err
+		return ParsedPackage{}, nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxPackageBytes {
-		return ParsedPackage{}, errors.New("插件包大小或类型无效")
+		return ParsedPackage{}, nil, errors.New("插件包大小或类型无效")
 	}
 	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return ParsedPackage{}, fmt.Errorf("打开插件包: %w", err)
+		return ParsedPackage{}, nil, fmt.Errorf("打开插件包: %w", err)
 	}
 	defer zr.Close()
 	if len(zr.File) == 0 || len(zr.File) > maxPackageFiles {
-		return ParsedPackage{}, errors.New("插件包文件数量无效")
+		return ParsedPackage{}, nil, errors.New("插件包文件数量无效")
 	}
 	files := make(map[string][]byte, len(zr.File))
 	modes := make(map[string]os.FileMode, len(zr.File))
@@ -93,32 +117,32 @@ func ReadPackage(path string, expectedTarget, expectedKey string) (ParsedPackage
 		isDir := f.FileInfo().IsDir()
 		name, safe := cleanArchiveName(f.Name, isDir)
 		if !safe {
-			return ParsedPackage{}, fmt.Errorf("插件包路径不安全: %q", f.Name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件包路径不安全: %q", f.Name)
 		}
 		if strings.Count(name, "/")+1 > maxPackageDepth {
-			return ParsedPackage{}, fmt.Errorf("插件包路径层级过深: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件包路径层级过深: %s", name)
 		}
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
-			return ParsedPackage{}, fmt.Errorf("插件包包含符号链接: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件包包含符号链接: %s", name)
 		}
 		if isDir {
 			if mode.Type() != os.ModeDir && mode.Type() != 0 {
-				return ParsedPackage{}, fmt.Errorf("插件包目录类型无效: %s", name)
+				return ParsedPackage{}, nil, fmt.Errorf("插件包目录类型无效: %s", name)
 			}
 			continue
 		}
 		if mode.Type() != 0 {
-			return ParsedPackage{}, fmt.Errorf("插件包含非普通文件: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件包含非普通文件: %s", name)
 		}
 		if f.UncompressedSize64 > maxPackageFileBytes || f.UncompressedSize64 > uint64(maxExtractedBytes) {
-			return ParsedPackage{}, fmt.Errorf("插件文件过大: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件文件过大: %s", name)
 		}
 		if f.UncompressedSize64 > 1<<20 && f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > maxCompressionRatio {
-			return ParsedPackage{}, fmt.Errorf("插件文件压缩比异常: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件文件压缩比异常: %s", name)
 		}
 		if _, exists := files[name]; exists {
-			return ParsedPackage{}, fmt.Errorf("插件包文件重复: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件包文件重复: %s", name)
 		}
 		limit := int64(maxPackageFileBytes)
 		switch {
@@ -135,108 +159,109 @@ func ReadPackage(path string, expectedTarget, expectedKey string) (ParsedPackage
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return ParsedPackage{}, err
+			return ParsedPackage{}, nil, err
 		}
 		data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 		_ = rc.Close()
 		if err != nil {
-			return ParsedPackage{}, err
+			return ParsedPackage{}, nil, err
 		}
 		if int64(len(data)) > limit {
-			return ParsedPackage{}, fmt.Errorf("插件文件超过上限: %s", name)
+			return ParsedPackage{}, nil, fmt.Errorf("插件文件超过上限: %s", name)
 		}
 		total += int64(len(data))
 		if total > maxExtractedBytes {
-			return ParsedPackage{}, errors.New("插件包解压大小超过上限")
+			return ParsedPackage{}, nil, errors.New("插件包解压大小超过上限")
 		}
 		files[name] = data
 		modes[name] = f.Mode()
 	}
 	manifestRaw, ok := files["manifest.json"]
 	if !ok || len(manifestRaw) == 0 || len(manifestRaw) > maxPackageManifest {
-		return ParsedPackage{}, errors.New("插件包缺少合法 manifest.json")
+		return ParsedPackage{}, nil, errors.New("插件包缺少合法 manifest.json")
 	}
 	manifest, err := plugin.DecodeManifest(manifestRaw)
 	if err != nil {
-		return ParsedPackage{}, fmt.Errorf("解析插件 Manifest: %w", err)
+		return ParsedPackage{}, nil, fmt.Errorf("解析插件 Manifest: %w", err)
 	}
 	if err := plugin.ValidateManifest(manifest, expectedTarget); err != nil {
-		return ParsedPackage{}, err
+		return ParsedPackage{}, nil, err
 	}
 	if _, ok := files[manifest.Runtime.Binary]; !ok {
-		return ParsedPackage{}, fmt.Errorf("插件包缺少声明的运行文件: %s", manifest.Runtime.Binary)
+		return ParsedPackage{}, nil, fmt.Errorf("插件包缺少声明的运行文件: %s", manifest.Runtime.Binary)
 	}
 	if !strings.HasPrefix(manifest.Target, "windows-") && modes[manifest.Runtime.Binary]&0o111 == 0 && modes[manifest.Runtime.Binary] != 0 {
-		return ParsedPackage{}, errors.New("插件运行文件未设置可执行权限")
+		return ParsedPackage{}, nil, errors.New("插件运行文件未设置可执行权限")
 	}
 	if err := validatePackageResources(manifest, files); err != nil {
-		return ParsedPackage{}, err
+		return ParsedPackage{}, nil, err
 	}
 	sigRaw, ok := files["signature.json"]
 	if !ok || len(sigRaw) > maxPackageSignature {
-		return ParsedPackage{}, errors.New("插件包缺少 signature.json")
+		return ParsedPackage{}, nil, errors.New("插件包缺少 signature.json")
 	}
 	var sig PackageSignature
 	decoder := json.NewDecoder(bytes.NewReader(sigRaw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&sig); err != nil {
-		return ParsedPackage{}, fmt.Errorf("解析插件签名: %w", err)
+		return ParsedPackage{}, nil, fmt.Errorf("解析插件签名: %w", err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return ParsedPackage{}, errors.New("插件签名包含多余内容")
+		return ParsedPackage{}, nil, errors.New("插件签名包含多余内容")
 	}
-	publisherKey, rotatedKey, err := verifyPackageSignature(sig, manifest, manifestRaw, files, expectedKey)
+	publisherKey, rotatedKey, mismatch, err := verifyPackageSignature(sig, manifest, manifestRaw, files, expectedKey, strictKey)
 	if err != nil {
-		return ParsedPackage{}, err
+		return ParsedPackage{}, nil, err
 	}
 	packageDigest, err := fileDigest(path)
 	if err != nil {
-		return ParsedPackage{}, err
+		return ParsedPackage{}, nil, err
 	}
 	return ParsedPackage{
 		Preview: manifest, Files: files, Signature: sig, PackageDigest: packageDigest,
 		ManifestRaw: append([]byte(nil), manifestRaw...), PublisherKey: publisherKey,
 		RotatedKey: rotatedKey,
-	}, nil
+	}, mismatch, nil
 }
 
-func verifyPackageSignature(sig PackageSignature, manifest plugin.Manifest, manifestRaw []byte, files map[string][]byte, expectedKey string) (string, string, error) {
+func verifyPackageSignature(sig PackageSignature, manifest plugin.Manifest, manifestRaw []byte, files map[string][]byte, expectedKey string, strictKey bool) (string, string, *PublisherKeyMismatch, error) {
 	if sig.APIVersion != plugin.APIVersion || sig.PluginID != manifest.ID || sig.Version != manifest.Version || sig.Target != manifest.Target {
-		return "", "", errors.New("插件签名元数据与 Manifest 不匹配")
+		return "", "", nil, errors.New("插件签名元数据与 Manifest 不匹配")
 	}
 	if sig.ManifestDigest == "" || sig.ContentDigest == "" || sig.PublicKey == "" || sig.Signature == "" {
-		return "", "", errors.New("插件签名不完整")
+		return "", "", nil, errors.New("插件签名不完整")
 	}
 	if len(sig.Countersignatures) > maxCounterSignatures {
-		return "", "", errors.New("插件轮换签名数量超过上限")
+		return "", "", nil, errors.New("插件轮换签名数量超过上限")
 	}
 	actualManifestDigest := plugin.ManifestDigest(manifestRaw)
 	if !strings.EqualFold(sig.ManifestDigest, actualManifestDigest) {
-		return "", "", errors.New("插件 Manifest 摘要不匹配")
+		return "", "", nil, errors.New("插件 Manifest 摘要不匹配")
 	}
 	contentDigest, err := packageContentDigest(files)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if !strings.EqualFold(sig.ContentDigest, contentDigest) {
-		return "", "", errors.New("插件内容摘要不匹配")
+		return "", "", nil, errors.New("插件内容摘要不匹配")
 	}
 	primaryPub, err := decodePublicKey(sig.PublicKey)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	primarySig, err := decodeSignature(sig.Signature)
 	if err != nil || !ed25519.Verify(primaryPub, packageStatement(sig, manifest), primarySig) {
-		return "", "", errors.New("插件包签名验证失败")
+		return "", "", nil, errors.New("插件包签名验证失败")
 	}
 	expectedKey = strings.TrimSpace(expectedKey)
-	if expectedKey == "" || expectedKey == strings.TrimSpace(sig.PublicKey) {
-		return strings.TrimSpace(sig.PublicKey), "", nil
+	actualKey := strings.TrimSpace(sig.PublicKey)
+	if expectedKey == "" || expectedKey == actualKey {
+		return actualKey, "", nil, nil
 	}
 	expectedPub, err := decodePublicKey(expectedKey)
 	if err != nil {
-		return "", "", errors.New("插件固定发布者公钥格式无效")
+		return "", "", nil, errors.New("插件固定发布者公钥格式无效")
 	}
 	for _, counter := range sig.Countersignatures {
 		if strings.TrimSpace(counter.PublicKey) != expectedKey {
@@ -244,15 +269,19 @@ func verifyPackageSignature(sig PackageSignature, manifest plugin.Manifest, mani
 		}
 		signature, err := decodeSignature(counter.Signature)
 		if err != nil {
-			return "", "", errors.New("插件轮换签名格式无效")
+			return "", "", nil, errors.New("插件轮换签名格式无效")
 		}
 		statement := rotationStatement(sig, manifest, strings.TrimSpace(counter.PublicKey))
 		if !ed25519.Verify(expectedPub, statement, signature) {
-			return "", "", errors.New("插件轮换签名验证失败")
+			return "", "", nil, errors.New("插件轮换签名验证失败")
 		}
-		return expectedKey, strings.TrimSpace(sig.PublicKey), nil
+		return expectedKey, actualKey, nil, nil
 	}
-	return "", "", fmt.Errorf("插件发布者公钥不匹配；新公钥 %s 缺少固定公钥 %s 的轮换签名", sig.PublicKey, expectedKey)
+	mismatch := &PublisherKeyMismatch{Expected: expectedKey, Actual: actualKey}
+	if strictKey {
+		return "", "", nil, mismatch
+	}
+	return actualKey, "", mismatch, nil
 }
 
 func decodeSignature(text string) ([]byte, error) {
@@ -432,7 +461,7 @@ func verifyVersionDirectorySignature(dir string, manifestRaw []byte, expectedKey
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return errors.New("插件版本签名包含多余内容")
 	}
-	if _, _, err := verifyPackageSignature(sig, manifest, manifestRaw, files, expectedKey); err != nil {
+	if _, _, _, err := verifyPackageSignature(sig, manifest, manifestRaw, files, expectedKey, true); err != nil {
 		return err
 	}
 	if _, ok := files[manifest.Runtime.Binary]; !ok {

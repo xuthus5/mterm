@@ -573,6 +573,39 @@ func TestAIAssistantToolbarAndDock(t *testing.T) {
 	}
 }
 
+func TestAIAssistantDockHeaderCloseButton(t *testing.T) {
+	a, _ := newAIUIApp(t)
+	saveAssistantUI(t, a, func(cfg *model.AssistantSettings) {
+		cfg.BuiltinAssistantEnabled = true
+	})
+	saveAIUI(t, a, func(cfg *model.AISettings) { cfg.Enabled = false })
+	a.aiStatus.Set(a.services.AI.Status())
+	a.tabs.Set([]tabItem{{key: "h1", title: "web-1"}})
+	a.tabIdx.Set(0)
+	tt := ui.NewTester(func() { a.view(nil) }, 1280, 800)
+	tt.Frame()
+	defer tt.Close()
+
+	if err := tt.Click(uiT974); err != nil {
+		t.Fatalf("open AI dock: %v", err)
+	}
+	tt.Frame()
+	if !a.aiDockOpen["h1"] || a.sessionDockMode["h1"] != "ai" {
+		t.Fatalf("AI dock state = open:%t mode:%q", a.aiDockOpen["h1"], a.sessionDockMode["h1"])
+	}
+	closeInfo := accessInfo(t, tt, uiT1274)
+	if closeInfo.Role != ui.RoleButton {
+		t.Fatalf("dock close control role = %v", closeInfo.Role)
+	}
+	if err := tt.Click(uiT1274); err != nil {
+		t.Fatalf("click dock close button: %v", err)
+	}
+	tt.Frame()
+	if a.aiDockOpen["h1"] || a.sessionDockMode["h1"] == "ai" {
+		t.Fatalf("AI dock did not close via header button: open=%t mode=%q", a.aiDockOpen["h1"], a.sessionDockMode["h1"])
+	}
+}
+
 func TestAIAssistantContextAndPrivacy(t *testing.T) {
 	a, _ := newAIUIApp(t)
 	state := a.aiContextForPane("h1")

@@ -24,12 +24,16 @@ import (
 
 var pluginRenderableViews = map[string]bool{
 	"page": true, "section": true, "row": true, "stack": true, "card": true,
+	"grid": true, "stat": true, "chart": true,
+	"tabs": true,
 	"text": true, "markdown": true, "code": true, "log": true,
 	"list": true, "table": true, "status": true, "progress": true, "badge": true,
 	"form": true, "text_input": true, "textarea": true, "select": true, "switch": true, "number": true,
 	"button": true, "toolbar": true, "confirm": true,
 	"empty": true, "banner": true, "error": true,
 }
+
+var pluginChartFormats = map[string]bool{"": true, "number": true, "percent": true, "bytes": true, "rate": true}
 
 type pluginRenderStats struct {
 	nodes     int
@@ -86,6 +90,44 @@ func validatePluginRenderView(v pluginapi.View, depth int, stats *pluginRenderSt
 	}
 	for _, value := range v.Values {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return false
+		}
+	}
+	if v.GridColumns < 0 || v.GridColumns > 8 || !pluginChartFormats[v.Format] {
+		return false
+	}
+	if len(v.Series) > 4 {
+		return false
+	}
+	for _, series := range v.Series {
+		if len(series.Values) > 60 || !addText(series.Label) || !addText(series.Tone) {
+			return false
+		}
+		for _, value := range series.Values {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return false
+			}
+		}
+	}
+	if len(v.Tabs) > 32 {
+		return false
+	}
+	seenTabs := map[string]bool{}
+	for _, tab := range v.Tabs {
+		if len(tab.Value) > 128 || tab.Value == "" || seenTabs[tab.Value] {
+			return false
+		}
+		if len(tab.Label) > 256 || len(tab.Badge) > 64 || len(tab.Tone) > 32 {
+			return false
+		}
+		seenTabs[tab.Value] = true
+		if len(tab.ActionID) > 128 || strings.ContainsFunc(tab.ActionID, unicode.IsControl) {
+			return false
+		}
+		if !tab.Disabled && tab.ActionID == "" {
+			return false
+		}
+		if !addText(tab.Label) || !addText(tab.Badge) || !addText(tab.Tone) || !addText(tab.ActionID) {
 			return false
 		}
 	}
@@ -148,6 +190,31 @@ func validatePluginRenderView(v pluginapi.View, depth int, stats *pluginRenderSt
 				return false
 			}
 		}
+		if len(item.Actions) > 4 {
+			return false
+		}
+		seenActions := map[string]bool{}
+		for _, action := range item.Actions {
+			if len(action.ID) > 64 || len(action.ActionID) > 128 ||
+				strings.ContainsFunc(action.ID+action.ActionID, unicode.IsControl) {
+				return false
+			}
+			if len(action.Label) > 64 || len(action.Tone) > 32 {
+				return false
+			}
+			if action.ActionID == "" && !action.Disabled {
+				return false
+			}
+			if action.ID != "" {
+				if seenActions[action.ID] {
+					return false
+				}
+				seenActions[action.ID] = true
+			}
+			if !addText(action.Label) || !addText(action.Tone) || !addText(action.ActionID) {
+				return false
+			}
+		}
 	}
 	for _, child := range v.Children {
 		if !validatePluginRenderView(child, depth+1, stats) {
@@ -164,9 +231,19 @@ func pluginViewHasAction(view pluginapi.View, actionID string) bool {
 	if view.ActionID == actionID || view.Method == actionID {
 		return true
 	}
-	for _, item := range view.Items {
-		if item.ActionID == actionID {
+	for _, tab := range view.Tabs {
+		if tab.ActionID == actionID && !tab.Disabled {
 			return true
+		}
+	}
+	for _, item := range view.Items {
+		if item.ActionID == actionID && len(item.Actions) == 0 {
+			return true
+		}
+		for _, action := range item.Actions {
+			if action.ActionID == actionID && !action.Disabled {
+				return true
+			}
 		}
 	}
 	for _, child := range view.Children {
@@ -239,6 +316,8 @@ func pluginWriteViewStructure(b *strings.Builder, view pluginapi.View, depth int
 	}
 	pluginAppendSignatureString(b, view.Type)
 	pluginAppendSignatureString(b, view.ID)
+	pluginAppendSignatureString(b, view.Format)
+	fmt.Fprintf(b, "%d;", view.GridColumns)
 	switch view.Type {
 	case "button":
 		pluginAppendSignatureString(b, view.Tone)
@@ -255,6 +334,29 @@ func pluginWriteViewStructure(b *strings.Builder, view pluginapi.View, depth int
 			pluginAppendSignatureString(b, column.Label)
 			fmt.Fprintf(b, "%g/%g/", column.Width, column.Grow)
 			pluginAppendSignatureString(b, column.Align)
+		}
+	case "chart", "stat":
+		fmt.Fprintf(b, "s%d;", len(view.Series))
+		for _, series := range view.Series {
+			pluginAppendSignatureString(b, series.Label)
+			pluginAppendSignatureString(b, series.Tone)
+		}
+		if len(view.Values) > 0 {
+			b.WriteString("v1;")
+		} else {
+			b.WriteString("v0;")
+		}
+	case "tabs":
+		pluginAppendSignatureString(b, view.Value)
+		fmt.Fprintf(b, "t%d;", len(view.Tabs))
+		for _, tab := range view.Tabs {
+			pluginAppendSignatureString(b, tab.Value)
+			pluginAppendSignatureString(b, tab.ActionID)
+			if tab.Disabled {
+				b.WriteString("d1;")
+			} else {
+				b.WriteString("d0;")
+			}
 		}
 	}
 	b.WriteByte('[')
@@ -299,8 +401,8 @@ func (s *pluginDockState) currentListItemAt(base []int, index int) (pluginapi.It
 }
 
 func pluginListItemShape(item pluginapi.Item) string {
-	return fmt.Sprintf("action=%t;checked=%t;badge=%t;subtitle=%t;description=%t;fields=%d",
-		item.ActionID != "", item.Checked, item.Badge != "", item.Subtitle != "", item.Description != "", len(item.Fields))
+	return fmt.Sprintf("action=%t;checked=%t;badge=%t;subtitle=%t;description=%t;fields=%d;actions=%d",
+		item.ActionID != "", item.Checked, item.Badge != "", item.Subtitle != "", item.Description != "", len(item.Fields), len(item.Actions))
 }
 
 func pluginListItemTitle(item pluginapi.Item) string {
@@ -379,6 +481,193 @@ func pluginSparklinePoints(values []float64, width, height float32) []pluginSpar
 	return points
 }
 
+func pluginScaledPoints(values []float64, minimum, maximum float64, width, height float32) []pluginSparkPoint {
+	if len(values) == 0 || width <= 0 || height <= 0 ||
+		math.IsNaN(float64(width)) || math.IsInf(float64(width), 0) ||
+		math.IsNaN(float64(height)) || math.IsInf(float64(height), 0) {
+		return nil
+	}
+	span := maximum - minimum
+	if span <= 0 || math.IsNaN(span) || math.IsInf(span, 0) {
+		span = 1
+	}
+	points := make([]pluginSparkPoint, len(values))
+	for i, value := range values {
+		ratio := (value - minimum) / span
+		ratio = max(0, min(1, ratio))
+		x := width
+		if len(values) > 1 {
+			x = float32(i) * width / float32(len(values)-1)
+		}
+		points[i] = pluginSparkPoint{X: x, Y: height - float32(ratio)*height}
+	}
+	return points
+}
+
+func pluginDrawSparkline(p *ui.Painter, r ui.Rect, points []pluginSparkPoint, color s.Color, fill bool, width float32) {
+	if len(points) == 0 || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	if fill && len(points) >= 2 {
+		area := &ui.Path{}
+		area.MoveTo(r.X+points[0].X, r.Y+r.H)
+		for _, point := range points {
+			area.LineTo(r.X+point.X, r.Y+point.Y)
+		}
+		area.LineTo(r.X+points[len(points)-1].X, r.Y+r.H)
+		area.Close()
+		p.FillPathGradient(area, ui.LinearGradient{From: color.Alpha(0.28), To: color.Alpha(0.02), Angle: 180})
+	}
+	for i := 1; i < len(points); i++ {
+		p.Line(r.X+points[i-1].X, r.Y+points[i-1].Y, r.X+points[i].X, r.Y+points[i].Y, width, color)
+	}
+	last := points[len(points)-1]
+	p.Fill(ui.Rect{X: r.X + last.X - 2, Y: r.Y + last.Y - 2, W: 4, H: 4}, color, 2)
+}
+
+func pluginChartSeries(view pluginapi.View) []pluginapi.Series {
+	if len(view.Series) > 0 {
+		return view.Series
+	}
+	if len(view.Values) > 0 {
+		return []pluginapi.Series{{Label: view.Label, Tone: view.Tone, Values: view.Values}}
+	}
+	return nil
+}
+
+func pluginChartSeriesAt(view pluginapi.View, index int) pluginapi.Series {
+	series := pluginChartSeries(view)
+	if index < 0 || index >= len(series) {
+		return pluginapi.Series{}
+	}
+	return series[index]
+}
+
+func pluginChartRange(view pluginapi.View) (float64, float64) {
+	maximum := 0.0
+	found := false
+	for _, series := range pluginChartSeries(view) {
+		for _, value := range series.Values {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				continue
+			}
+			if !found || value > maximum {
+				maximum = value
+				found = true
+			}
+		}
+	}
+	if !found {
+		maximum = 1
+	}
+	if view.Format == "percent" && maximum < 100 {
+		maximum = 100
+	}
+	minimum := 0.0
+	if maximum < 0 {
+		minimum = maximum
+	}
+	if view.Min != nil {
+		minimum = *view.Min
+	}
+	if view.Max != nil {
+		maximum = *view.Max
+	}
+	if minimum > maximum {
+		minimum = maximum
+	}
+	if maximum <= minimum {
+		maximum = minimum + 1
+	}
+	return minimum, maximum
+}
+
+func pluginFormatMetric(value float64, format string, detailed bool) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "N/A"
+	}
+	switch format {
+	case "percent":
+		value = max(0, min(100, value))
+		if detailed {
+			return fmt.Sprintf("%.1f%%", value)
+		}
+		return fmt.Sprintf("%.0f%%", value)
+	case "bytes":
+		return pluginFormatMetricBytes(value, detailed)
+	case "rate":
+		return pluginFormatMetricBytes(value, detailed) + "/s"
+	default:
+		if detailed {
+			if math.Abs(value) >= 100 {
+				return fmt.Sprintf("%.0f", value)
+			}
+			return strconv.FormatFloat(value, 'f', 2, 64)
+		}
+		if math.Abs(value) >= 100 {
+			return fmt.Sprintf("%.0f", value)
+		}
+		return strconv.FormatFloat(value, 'f', 1, 64)
+	}
+}
+
+func pluginFormatMetricBytes(value float64, detailed bool) string {
+	if value < 0 {
+		value = 0
+	}
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
+	unit := 0
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%.0f %s", value, units[unit])
+	}
+	if detailed {
+		return fmt.Sprintf("%.1f %s", value, units[unit])
+	}
+	if value >= 100 {
+		return fmt.Sprintf("%.0f %s", value, units[unit])
+	}
+	return fmt.Sprintf("%.1f %s", value, units[unit])
+}
+
+func (a *app) pluginDockDrawChart(p *ui.Painter, r ui.Rect, view pluginapi.View, typ pluginTypography) {
+	minimum, maximum := pluginChartRange(view)
+	axisStyle := typ.style(max(typ.meta-3, 9), s.FontWeight(s.Regular))
+	var labels [3]*ui.TextLayout
+	axisWidth := float32(46)
+	for i := 0; i <= 2; i++ {
+		value := maximum - (maximum-minimum)*float64(i)/2
+		labels[i] = p.ShapeText(pluginFormatMetric(value, view.Format, false), axisStyle, 0)
+		axisWidth = max(axisWidth, labels[i].Width+10)
+	}
+	plot := ui.Rect{X: r.X + axisWidth, Y: r.Y + 8, W: r.W - axisWidth - 8, H: r.H - 16}
+	if plot.W <= 8 || plot.H <= 8 {
+		return
+	}
+	for i := 0; i <= 2; i++ {
+		y := plot.Y + plot.H*float32(i)/2
+		p.Line(plot.X, y, plot.X+plot.W, y, 1, s.Palette.Border)
+		p.Text(labels[i], plot.X-6-labels[i].Width, y-labels[i].Height/2, s.Palette.TextMuted)
+	}
+	series := pluginChartSeries(view)
+	hasPoints := false
+	for index, item := range series {
+		if len(item.Values) == 0 {
+			continue
+		}
+		hasPoints = true
+		points := pluginScaledPoints(item.Values, minimum, maximum, plot.W, plot.H)
+		pluginDrawSparkline(p, plot, points, pluginDockTrendColor(item.Tone), index == 0, 1.8)
+	}
+	if !hasPoints {
+		empty := p.ShapeText("Waiting for samples", axisStyle, 0)
+		p.Text(empty, plot.X+(plot.W-empty.Width)/2, plot.Y+(plot.H-empty.Height)/2, s.Palette.TextMuted)
+	}
+}
+
 func (a *app) pluginDockChanged() {
 	if a == nil || a.plugins == nil {
 		return
@@ -411,6 +700,11 @@ func (a *app) activatePluginContribution(sessionKey string, contribution applica
 		}
 		return
 	}
+	mode := dockPluginMode(contribution.PluginID)
+	if a.activeDockMode(sessionKey) == mode {
+		a.closePluginDock(sessionKey)
+		return
+	}
 	a.openPluginDock(sessionKey, contribution)
 }
 
@@ -418,8 +712,8 @@ func (a *app) openPluginDock(sessionKey string, contribution application.PluginC
 	if a == nil || a.plugins == nil || sessionKey == "" {
 		return
 	}
-	mode := "plugin:" + contribution.PluginID
-	if current := a.sessionDockMode[sessionKey]; current != "" && current != mode {
+	mode := dockPluginMode(contribution.PluginID)
+	if current := a.activeDockMode(sessionKey); current != "" && current != mode {
 		a.pluginPauseDock(sessionKey)
 	}
 	key := a.pluginDockKey(sessionKey, contribution.PluginID)
@@ -436,7 +730,7 @@ func (a *app) openPluginDock(sessionKey string, contribution application.PluginC
 	state.entryID = contribution.Entry.ID
 	state.pluginName = contribution.PluginName
 	state.scope = contribution.Entry.Scope
-	a.sessionDockMode[sessionKey] = mode
+	a.pushDockMode(sessionKey, mode)
 	a.touchFilePanelLayout()
 	state.paused = false
 	if state.hasResponse {
@@ -504,18 +798,14 @@ func (a *app) pluginDockReceiveResponse(state *pluginDockState, response plugina
 }
 
 func (a *app) closePluginDock(sessionKey string) {
-	mode := a.sessionDockMode[sessionKey]
-	if !strings.HasPrefix(mode, "plugin:") {
+	mode := a.activeDockMode(sessionKey)
+	if !strings.HasPrefix(mode, dockModePlugin) {
 		return
 	}
 	a.pluginPauseDock(sessionKey)
-	fallback := a.fallbackBuiltInDockMode(sessionKey)
-	if fallback == "" {
-		delete(a.sessionDockMode, sessionKey)
-	} else {
-		a.sessionDockMode[sessionKey] = fallback
-	}
+	a.removeDockMode(sessionKey, mode)
 	a.touchFilePanelLayout()
+	a.syncPluginDockActivity()
 	a.pluginDockChanged()
 }
 
@@ -543,9 +833,6 @@ func (a *app) pluginDockPanel(sessionKey, pluginID string) {
 			ui.Button("").Label(uiPluginDockRefresh).Tooltip(uiPluginDockRefresh).Style(pluginDockIconButtonStyle()).OnClick(func() {
 				a.refreshPluginDock(state)
 			}).Children(func() { ui.Icon(iconRefresh).Style(iconStyle(13)) })
-			ui.Button("").Label(uiPluginDockClose).Tooltip(uiPluginDockClose).Style(pluginDockIconButtonStyle()).OnClick(func() {
-				a.closePluginDock(sessionKey)
-			}).Children(func() { ui.Icon(iconX).Style(iconStyle(13)) })
 		})
 		a.pluginDockScrollContent(state, typ)
 		a.pluginDockEmptyState(state, typ)
@@ -843,6 +1130,68 @@ func (a *app) pluginDockRenderView(state *pluginDockState, view pluginapi.View, 
 		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			children(inForm)
 		})
+	case "grid":
+		columns := s.RepeatAutoFit(s.Fr(1).Min(138))
+		if view.GridColumns > 0 {
+			columns = s.Repeat(view.GridColumns, s.Fr(1))
+		}
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Columns(columns), s.Gap(8)).Children(func() {
+			children(inForm)
+		})
+	case "tabs":
+		if len(view.Tabs) == 0 {
+			return
+		}
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(34), s.Overflow(s.ScrollX)).Children(func() {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoWrap(true), s.NoShrink(true)).Children(func() {
+				for index, tab := range view.Tabs {
+					index, tab := index, tab
+					tabAt := func() pluginapi.Tab {
+						value := current()
+						if index < len(value.Tabs) {
+							return value.Tabs[index]
+						}
+						return tab
+					}
+					label := func() string {
+						value := tabAt()
+						if value.Label != "" {
+							return value.Label
+						}
+						return value.Value
+					}
+					badge := func() string { return tabAt().Badge }
+					active := func() bool { return current().Value == tabAt().Value }
+					disabled := func() bool { return tabAt().Disabled }
+					tone := func() s.Color { return pluginToneColor(tabAt().Tone) }
+					ui.Button("").Label(label).Tooltip(label).Checked(active).Disabled(disabled).Style(s.Of(
+						s.Height(26), s.Padding(0, 8), s.Gap(4), s.Direction(s.Horizontal), s.Align(s.Center),
+						s.Radius(13), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface),
+						s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.Cursor(s.CursorPointer),
+						s.Checked(s.Background(s.Palette.SurfacePressed), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Text)),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+					)).OnClick(func() {
+						value := tabAt()
+						if value.Disabled || value.ActionID == "" {
+							return
+						}
+						a.pluginDockAction(state, value.ActionID, nil)
+					}).Children(func() {
+						ui.Text(label).Tooltip(label).Style(listCellStyle(
+							typ.style(typ.meta, s.NoShrink(true)),
+							s.Dynamic(func() s.Attr {
+								if active() {
+									return s.TextColor(s.Palette.Text)
+								}
+								return s.TextColor(s.Palette.TextMuted)
+							}))).TooltipTruncated()
+						ui.Text(badge).Hidden(func() bool { return badge() == "" }).Style(listCellStyle(
+							typ.style(typ.meta, s.FontWeight(s.Medium), s.NoShrink(true)),
+							s.Dynamic(func() s.Attr { return s.TextColor(tone()) }))).Tooltip(badge)
+					})
+				}
+			})
+		})
 	case "text", "badge":
 		if view.Type == "badge" {
 			color := func() s.Color { return pluginToneColor(current().Tone) }
@@ -966,10 +1315,11 @@ func (a *app) pluginDockRenderView(state *pluginDockState, view pluginapi.View, 
 			return max(0, min(100, percent)) / 100
 		}
 		description := func() string { return current().Description }
+		accent := func() s.Color { return pluginDockTrendColor(current().Tone) }
 		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 			ui.Text(label).Hidden(func() bool { return label() == "" }).
 				Style(typ.style(typ.meta, s.TextColor(s.Palette.Text)))
-			ui.ProgressBar(progressValue)
+			ui.ProgressBar(progressValue).Style(s.Dynamic(func() s.Attr { return s.TextColor(accent()) }))
 			ui.Text(description).Hidden(func() bool { return description() == "" }).
 				Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
 			trendLabel := func() string {
@@ -988,14 +1338,134 @@ func (a *app) pluginDockRenderView(state *pluginDockState, view pluginapi.View, 
 				if len(points) < 2 {
 					return
 				}
-				color := pluginDockTrendColor(value.Tone)
-				for i := 1; i < len(points); i++ {
-					p.Line(r.X+2+points[i-1].X, r.Y+3+points[i-1].Y, r.X+2+points[i].X, r.Y+3+points[i].Y, 1.5, color)
-				}
+				pluginDrawSparkline(p, ui.Rect{X: r.X + 2, Y: r.Y + 3, W: r.W - 4, H: r.H - 6}, points,
+					pluginDockTrendColor(value.Tone), true, 1.5)
 			})
 			ui.Effect(func() {
 				_ = state.view.Get()
 				trend.Repaint()
+			})
+		})
+	case "stat":
+		accent := func() s.Color { return pluginDockTrendColor(current().Tone) }
+		label := func() string { return current().Label }
+		valueText := func() string {
+			value := current()
+			if value.Text != "" {
+				return value.Text
+			}
+			return value.Value
+		}
+		description := func() string { return current().Description }
+		hint := func() string { return current().Hint }
+		hasProgress := func() bool {
+			value := current()
+			return value.Total > 0
+		}
+		progressValue := func() float64 {
+			value := current()
+			percent := value.Progress
+			if value.Total > 0 {
+				percent = value.Progress / value.Total * 100
+			}
+			return max(0, min(100, percent)) / 100
+		}
+		hasTrend := func() bool { return len(current().Values) >= 2 }
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(10), s.Gap(4), s.Background(s.Palette.Surface),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(7), s.Overflow(s.Clip)).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1),
+				s.Dynamic(func() s.Attr { return s.Background(accent()) }))
+			ui.Text(label).Tooltip(label).Style(listCellStyle(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
+			ui.Text(valueText).Tooltip(valueText).Style(listCellStyle(
+				typ.style(typ.title+4, s.FontWeight(s.Semibold)),
+				s.Dynamic(func() s.Attr { return s.TextColor(accent()) }))).TooltipTruncated()
+			ui.Text(description).Tooltip(description).Hidden(func() bool { return description() == "" }).
+				Style(listCellStyle(typ.style(typ.meta, s.TextColor(s.Palette.Text)))).TooltipTruncated()
+			ui.ProgressBar(progressValue).Hidden(func() bool { return !hasProgress() }).
+				Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.TextColor(accent()) }))
+			trendLabel := func() string { return label() + " · " + uiPluginTrend }
+			trend := ui.Box().Label(trendLabel).Tooltip(trendLabel).Hidden(func() bool { return !hasTrend() }).
+				Style(s.Width(s.Fill), s.Height(30), s.Background(s.Palette.Background), s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border), s.Radius(4))
+			trend.Draw(func(p *ui.Painter, r ui.Rect) {
+				value := state.peekView(loc)
+				points := pluginSparklinePoints(value.Values, r.W-4, r.H-6)
+				if len(points) < 2 {
+					return
+				}
+				pluginDrawSparkline(p, ui.Rect{X: r.X + 2, Y: r.Y + 3, W: r.W - 4, H: r.H - 6}, points,
+					pluginDockTrendColor(value.Tone), true, 1.5)
+			})
+			ui.Effect(func() {
+				_ = state.view.Get()
+				trend.Repaint()
+			})
+			ui.Text(hint).Tooltip(hint).Hidden(func() bool { return hint() == "" }).
+				Style(listCellStyle(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
+		})
+	case "chart":
+		label := func() string { return current().Label }
+		description := func() string { return current().Description }
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(10), s.Gap(6), s.Background(s.Palette.Surface),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(7), s.Overflow(s.Clip)).Children(func() {
+			ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
+				ui.Text(label).Tooltip(label).Hidden(func() bool { return label() == "" }).
+					Style(listGrowCellStyle(1, 0, typ.style(typ.heading, s.FontWeight(s.Semibold)))).TooltipTruncated()
+			})
+			ui.Text(description).Tooltip(description).Hidden(func() bool { return description() == "" }).
+				Style(listCellStyle(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).TooltipTruncated()
+			legendCount := len(view.Series)
+			if legendCount == 0 && len(view.Values) > 0 {
+				legendCount = 1
+			}
+			if legendCount > 0 {
+				ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true))).Children(func() {
+					for index := 0; index < legendCount; index++ {
+						index := index
+						color := func() s.Color {
+							return pluginDockTrendColor(pluginChartSeriesAt(state.currentView(loc), index).Tone)
+						}
+						seriesLabel := func() string {
+							label := pluginChartSeriesAt(state.currentView(loc), index).Label
+							if label == "" {
+								label = pluginChartSeriesAt(state.currentView(loc), index).Tone
+							}
+							if label == "" {
+								label = uiPluginTrend
+							}
+							return label
+						}
+						seriesValue := func() string {
+							series := pluginChartSeriesAt(state.currentView(loc), index)
+							if len(series.Values) == 0 {
+								return ""
+							}
+							return pluginFormatMetric(series.Values[len(series.Values)-1], state.currentView(loc).Format, true)
+						}
+						ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+							ui.Box().Style(s.Dynamic(func() s.Attr { return dot(color()) }))
+							ui.Text(seriesLabel).Style(listCellStyle(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).Tooltip(seriesLabel)
+							ui.Text(seriesValue).Style(listCellStyle(
+								typ.style(typ.meta, s.FontWeight(s.Semibold)),
+								s.Dynamic(func() s.Attr { return s.TextColor(color()) }))).Tooltip(seriesValue)
+						})
+					}
+				})
+			}
+			chartLabel := func() string {
+				if text := label(); text != "" {
+					return text + " · " + uiPluginTrend
+				}
+				return uiPluginTrend
+			}
+			plot := ui.Box().Label(chartLabel).Tooltip(chartLabel).Style(s.Width(s.Fill), s.Height(108),
+				s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6))
+			plot.Draw(func(p *ui.Painter, r ui.Rect) {
+				a.pluginDockDrawChart(p, r, state.peekView(loc), typ)
+			})
+			ui.Effect(func() {
+				_ = state.view.Get()
+				plot.Repaint()
 			})
 		})
 	case "text_input", "textarea", "select", "switch", "number":
@@ -1133,13 +1603,58 @@ func (a *app) pluginDockListItem(state *pluginDockState, listLoc []int, index in
 					ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
 						fieldLabel := func() string { return field().Label }
 						fieldValue := func() string { return field().Value }
-						ui.Text(fieldLabel).Style(listFixedCellStyle(92, typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).Tooltip(fieldLabel)
+						ui.Text(fieldLabel).Style(listFixedCellStyle(72, typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))).Tooltip(fieldLabel)
 						ui.Text(fieldValue).Tooltip(fieldValue).Style(listGrowCellStyle(1, 0,
 							typ.style(typ.meta, s.TextColor(s.Palette.Text)))).TooltipTruncated()
 					})
 				}
 			})
 		}
+	}
+	if len(item.Actions) > 0 {
+		actionColor := func(tone string) s.Color {
+			if strings.TrimSpace(tone) == "" {
+				return s.Palette.Text
+			}
+			return pluginToneColor(tone)
+		}
+		ui.Row().Style(listRowStyle(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(8),
+			s.Padding(8, 10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6))).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() { content() })
+			ui.Row().Style(listRowStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true))).Children(func() {
+				for actionIndex, action := range item.Actions {
+					actionIndex, action := actionIndex, action
+					currentAction := func() pluginapi.ItemAction {
+						value := currentItem()
+						if actionIndex < len(value.Actions) {
+							return value.Actions[actionIndex]
+						}
+						return action
+					}
+					actionLabel := func() string { return currentAction().Label }
+					ui.Button("").Label(actionLabel).Tooltip(func() string {
+						return actionLabel() + " · " + title()
+					}).Disabled(func() bool { return currentAction().Disabled }).Style(s.Of(
+						s.Width(44), s.Height(24), s.Padding(0), s.NoShrink(true), s.Radius(4),
+						s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Background),
+						s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.TextMuted),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+					)).OnClick(func() {
+						value := currentAction()
+						if value.Disabled || value.ActionID == "" {
+							return
+						}
+						a.pluginDockAction(state, value.ActionID, map[string]any{"itemId": item.ID})
+					}).Children(func() {
+						ui.Text(actionLabel).Tooltip(actionLabel).Style(listCellStyle(
+							typ.style(typ.meta, s.FontWeight(s.Medium), s.NoShrink(true)),
+							s.Dynamic(func() s.Attr { return s.TextColor(actionColor(currentAction().Tone)) }))).TooltipTruncated()
+					})
+				}
+			})
+		})
+		return
 	}
 	if item.ActionID != "" {
 		ui.Button("").Label(title).Tooltip(title).Disabled(func() bool { return currentItem().Disabled }).Style(s.Of(

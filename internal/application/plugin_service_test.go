@@ -51,7 +51,7 @@ func (f *fakePluginManager) CheckUpdate(context.Context, string) (PluginUpdateSt
 func (f *fakePluginManager) CheckAllUpdates(context.Context) ([]PluginUpdateStatus, error) {
 	return nil, nil
 }
-func (f *fakePluginManager) InstallUpdate(context.Context, string, bool) (plugin.Installation, error) {
+func (f *fakePluginManager) InstallUpdate(context.Context, string, bool, ...bool) (plugin.Installation, error) {
 	return plugin.Installation{}, nil
 }
 func (f *fakePluginManager) UpdateStatuses() []PluginUpdateStatus { return nil }
@@ -64,10 +64,10 @@ func (f *fakePluginManager) SetAutomaticInstall(context.Context, string, bool) e
 func (f *fakePluginManager) InstallBundled(context.Context, string) (plugin.Installation, error) {
 	return plugin.Installation{}, nil
 }
-func (f *fakePluginManager) InstallBundledWithConsent(context.Context, string, []string, bool) (plugin.Installation, error) {
+func (f *fakePluginManager) InstallBundledWithConsent(context.Context, string, []string, bool, ...bool) (plugin.Installation, error) {
 	return plugin.Installation{}, nil
 }
-func (f *fakePluginManager) InstallCatalog(context.Context, plugin.CatalogEntry, []string, bool) (plugin.Installation, error) {
+func (f *fakePluginManager) InstallCatalog(context.Context, plugin.CatalogEntry, []string, bool, ...bool) (plugin.Installation, error) {
 	return plugin.Installation{}, nil
 }
 func (f *fakePluginManager) SetPermissions(context.Context, string, []string) error { return nil }

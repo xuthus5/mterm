@@ -31,22 +31,45 @@ type sessionTarget struct {
 }
 
 type sessionState struct {
-	target    sessionTarget
-	remote    *cluster.RemoteManager
-	cfg       cluster.Config
-	active    string
-	paused    bool
-	data      cluster.ViewData
-	hasData   bool
-	detail    *detailTarget
-	detailVal *cluster.ResourceDetail
-	detailErr *cluster.ErrorInfo
-	targets   map[string]detailTarget
-	podLogs   string
-	podLoaded bool
-	podErr    *cluster.ErrorInfo
-	globalErr *cluster.ErrorInfo
-	seq       uint64
+	target           sessionTarget
+	remote           *cluster.RemoteManager
+	cfg              cluster.Config
+	active           string
+	paused           bool
+	data             cluster.ViewData
+	hasData          bool
+	detail           *detailTarget
+	detailVal        *cluster.ResourceDetail
+	detailErr        *cluster.ErrorInfo
+	targets          map[string]detailTarget
+	items            map[string]cluster.ResourceItem
+	query            string
+	healthFilter     string
+	sortBy           string
+	reveal           int
+	formEpoch        int
+	relation         *relationFilter
+	changeKubeconfig bool
+	podLogs          string
+	podLoaded        bool
+	podErr           *cluster.ErrorInfo
+	podContainer     string
+	terminalNotice   string
+	terminalTone     string
+	globalErr        *cluster.ErrorInfo
+	seq              uint64
+}
+
+type relationFilter struct {
+	SourceKind    string
+	SourceName    string
+	Namespace     string
+	LabelSelector string
+	FieldSelector string
+}
+
+type TerminalInserter interface {
+	Insert(ctx context.Context, sessionKey, text string) error
 }
 
 type Service struct {
@@ -55,6 +78,7 @@ type Service struct {
 
 	local         *cluster.Manager
 	remoteFactory func(sessionKey string) cluster.RemoteSource
+	terminal      TerminalInserter
 	cfg           cluster.Config
 	localErr      *cluster.ErrorInfo
 	localLoaded   bool
@@ -72,6 +96,15 @@ func NewServiceWithRemote(manager *cluster.Manager, factory func(sessionKey stri
 		local: manager, remoteFactory: factory, cfg: cluster.DefaultConfig(),
 		states: map[string]*sessionState{},
 	}
+}
+
+func (s *Service) SetTerminalInserter(inserter TerminalInserter) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.terminal = inserter
+	s.mu.Unlock()
 }
 
 func (s *Service) configureLocalLocked(ctx context.Context, cfg cluster.Config) error {
@@ -160,7 +193,7 @@ func targetForSession(session *pluginapi.SessionInfo) sessionTarget {
 			hostID: hostID, hostName: label, connected: session.Connected,
 		}
 	}
-	return sessionTarget{key: "local"}
+	return sessionTarget{key: "local", sessionKey: key, connected: session.Connected}
 }
 
 func (s *Service) stateFor(session *pluginapi.SessionInfo) *sessionState {
@@ -182,10 +215,13 @@ func (s *Service) stateFor(session *pluginapi.SessionInfo) *sessionState {
 			state.target.connected = target.connected
 			state.target.sessionKey = target.sessionKey
 			state.target.permissionMissing = target.permissionMissing
+		} else {
+			state.target.connected = target.connected
+			state.target.sessionKey = target.sessionKey
 		}
 		return state
 	}
-	state := &sessionState{target: target, active: cluster.KindOverview}
+	state := &sessionState{target: target, active: cluster.KindOverview, sortBy: "name", reveal: defaultReveal}
 	if target.remote {
 		if target.permissionMissing {
 			info := cluster.ErrorInfo{Kind: "session", Message: "Session Context permission is required to read the current SSH session"}
@@ -244,9 +280,12 @@ func (s *Service) Configure(ctx context.Context, raw json.RawMessage) error {
 				state.remote.SetRefreshInterval(cfg.RefreshIntervalSeconds)
 			}
 			state.cfg.RefreshIntervalSeconds = cfg.RefreshIntervalSeconds
+			state.cfg.ExecShell = cfg.ExecShell
+			state.cfg.LogTailLines = cfg.LogTailLines
 			continue
 		}
 		state.cfg = cfg
+		state.changeKubeconfig = false
 		if s.localErr != nil {
 			copy := *s.localErr
 			state.globalErr = &copy
@@ -259,6 +298,15 @@ func (s *Service) Configure(ctx context.Context, raw json.RawMessage) error {
 		state.detailVal = nil
 		state.detailErr = nil
 		state.targets = nil
+		state.items = nil
+		state.relation = nil
+		state.query = ""
+		state.healthFilter = ""
+		state.sortBy = "name"
+		state.reveal = defaultReveal
+		state.formEpoch++
+		state.terminalNotice = ""
+		state.terminalTone = ""
 		state.clearLogs()
 		state.seq++
 	}
@@ -278,6 +326,12 @@ func (s *Service) Close() {
 	local := s.local
 	var remotes []*cluster.RemoteManager
 	for _, state := range s.states {
+		state.clearLogs()
+		state.podLogs = ""
+		state.podLoaded = false
+		state.podErr = nil
+		state.terminalNotice = ""
+		state.terminalTone = ""
 		if state.remote != nil {
 			remotes = append(remotes, state.remote)
 		}
@@ -376,6 +430,10 @@ func (s *Service) handleAction(ctx context.Context, state *sessionState, event p
 	if action == "" {
 		return
 	}
+	s.mu.Lock()
+	state.terminalNotice = ""
+	state.terminalTone = ""
+	s.mu.Unlock()
 	switch {
 	case action == "toggle-pause":
 		s.mu.Lock()
@@ -408,6 +466,16 @@ func (s *Service) handleAction(ctx context.Context, state *sessionState, event p
 			path = stringValue(payload.Values["path"])
 		}
 		s.connectKubeconfig(ctx, state, path)
+	case action == "change-kubeconfig":
+		s.mu.Lock()
+		if !state.target.remote {
+			state.changeKubeconfig = true
+		}
+		s.mu.Unlock()
+	case action == "cancel-kubeconfig-change":
+		s.mu.Lock()
+		state.changeKubeconfig = false
+		s.mu.Unlock()
 	case action == "reload-kubeconfig":
 		s.reload(ctx, state)
 	case strings.HasPrefix(action, "view:"):
@@ -420,19 +488,46 @@ func (s *Service) handleAction(ctx context.Context, state *sessionState, event p
 		state.detail = nil
 		state.detailVal = nil
 		state.detailErr = nil
+		state.relation = nil
+		state.query = ""
+		state.healthFilter = ""
+		state.sortBy = "name"
+		state.reveal = defaultReveal
+		state.formEpoch++
 		state.clearLogs()
 		state.seq++
 		s.mu.Unlock()
 		if !s.statePaused(state) && s.canRefresh(state) {
 			s.refreshState(ctx, state)
 		}
+	case action == "apply-query":
+		s.mu.Lock()
+		state.query = cleanQuery(payload.Values["query"])
+		state.healthFilter = normalizeHealthFilter(stringValue(payload.Values["filter"]))
+		state.sortBy = normalizeSort(stringValue(payload.Values["sort"]))
+		state.reveal = defaultReveal
+		s.mu.Unlock()
+	case action == "show-more":
+		s.mu.Lock()
+		state.reveal = min(state.reveal+revealStep, maxReveal)
+		s.mu.Unlock()
+	case action == "clear-relation":
+		s.mu.Lock()
+		state.relation = nil
+		state.reveal = defaultReveal
+		s.mu.Unlock()
+		if !s.statePaused(state) && s.canRefresh(state) {
+			s.refreshState(ctx, state)
+		}
+	case action == "related-pods":
+		s.openRelatedPods(ctx, state, payload.ItemID)
 	case strings.HasPrefix(action, "detail:"):
 		parts := strings.SplitN(action, ":", 4)
 		if len(parts) != 4 || !cluster.ValidResourceKind(parts[1]) {
 			return
 		}
 		target := &detailTarget{Kind: parts[1], Namespace: parts[2], Name: parts[3]}
-		if target.Name == "" {
+		if target.Name == "" || (target.Kind != cluster.KindNodes && target.Namespace == "") {
 			return
 		}
 		s.mu.Lock()
@@ -446,6 +541,12 @@ func (s *Service) handleAction(ctx context.Context, state *sessionState, event p
 	case action == "detail":
 		s.mu.Lock()
 		target, ok := state.targets[payload.ItemID]
+		if !ok {
+			if item, exists := state.items[payload.ItemID]; exists {
+				target = detailTarget{Kind: item.Kind, Namespace: item.Namespace, Name: item.Name}
+				ok = true
+			}
+		}
 		if ok {
 			state.detail = &target
 			state.detailVal = nil
@@ -462,15 +563,274 @@ func (s *Service) handleAction(ctx context.Context, state *sessionState, event p
 		state.detail = nil
 		state.detailVal = nil
 		state.detailErr = nil
+		state.podContainer = ""
 		state.clearLogs()
 		state.seq++
 		s.mu.Unlock()
 		if !s.statePaused(state) && s.canRefresh(state) {
 			s.refreshState(ctx, state)
 		}
+	case action == "open-related":
+		s.openRelatedDetail(ctx, state)
+	case action == "describe-terminal":
+		s.insertDescribeCommand(ctx, state)
+	case action == "pod-enter":
+		s.handlePodRowTerminal(ctx, state, payload.ItemID, true)
+	case action == "pod-logs-terminal":
+		s.handlePodRowTerminal(ctx, state, payload.ItemID, false)
+	case strings.HasPrefix(action, "pod-enter:"):
+		s.insertPodExec(ctx, state, strings.TrimPrefix(action, "pod-enter:"))
+	case strings.HasPrefix(action, "pod-logs-terminal:"):
+		s.insertPodLogsCommand(ctx, state, strings.TrimPrefix(action, "pod-logs-terminal:"))
+	case strings.HasPrefix(action, "pod-logs:"):
+		s.loadPodLogs(ctx, state, strings.TrimPrefix(action, "pod-logs:"))
 	case action == "pod-logs":
-		s.loadPodLogs(ctx, state)
+		s.loadPodLogs(ctx, state, "")
 	}
+}
+
+func (s *Service) setNotice(state *sessionState, text, tone string) {
+	s.mu.Lock()
+	state.terminalNotice = clipText(strings.TrimSpace(text), 240)
+	state.terminalTone = tone
+	s.mu.Unlock()
+}
+
+func (s *Service) openRelatedPods(ctx context.Context, state *sessionState, itemID string) {
+	s.mu.Lock()
+	item, ok := state.items[itemID]
+	remote := state.target.remote
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	_ = remote
+	var (
+		labelSelector string
+		fieldSelector string
+		namespace     string
+		err           error
+	)
+	if item.Kind == cluster.KindNodes {
+		labelSelector, fieldSelector, err = cluster.BuildPodSelectors(nil, item.Name)
+		namespace = cluster.NamespaceAll
+	} else {
+		labelSelector, fieldSelector, err = cluster.BuildPodSelectors(item.Selector, "")
+		namespace = item.Namespace
+	}
+	if err != nil {
+		s.setNotice(state, "No related Pod selector is available for "+clipText(item.Name, 80), "danger")
+		return
+	}
+	s.mu.Lock()
+	state.relation = &relationFilter{
+		SourceKind: item.Kind, SourceName: item.Name, Namespace: namespace,
+		LabelSelector: labelSelector, FieldSelector: fieldSelector,
+	}
+	state.active = cluster.KindPods
+	state.detail = nil
+	state.detailVal = nil
+	state.detailErr = nil
+	state.query = ""
+	state.healthFilter = ""
+	state.sortBy = "name"
+	state.reveal = defaultReveal
+	state.formEpoch++
+	state.clearLogs()
+	state.seq++
+	s.mu.Unlock()
+	if !s.statePaused(state) && s.canRefresh(state) {
+		s.refreshState(ctx, state)
+	}
+}
+
+func (s *Service) openRelatedDetail(ctx context.Context, state *sessionState) {
+	s.mu.Lock()
+	if state.detailVal == nil || state.detailVal.RelatedKind == "" || state.detailVal.RelatedName == "" {
+		s.mu.Unlock()
+		return
+	}
+	target := detailTarget{Kind: state.detailVal.RelatedKind, Namespace: state.detailVal.RelatedNamespace, Name: state.detailVal.RelatedName}
+	state.detail = &target
+	state.detailVal = nil
+	state.detailErr = nil
+	state.podContainer = ""
+	state.clearLogs()
+	state.seq++
+	s.mu.Unlock()
+	s.refreshDetail(ctx, state)
+}
+
+func (s *Service) handlePodRowTerminal(ctx context.Context, state *sessionState, itemID string, enter bool) {
+	s.mu.Lock()
+	item, ok := state.items[itemID]
+	s.mu.Unlock()
+	if !ok || item.Kind != cluster.KindPods {
+		s.setNotice(state, "Pod information is no longer available; refresh and try again.", "danger")
+		return
+	}
+	if len(item.Containers) == 0 {
+		s.setNotice(state, "This Pod has no containers available for terminal actions.", "danger")
+		return
+	}
+	if len(item.Containers) > 1 {
+		target := detailTarget{Kind: cluster.KindPods, Namespace: item.Namespace, Name: item.Name}
+		s.mu.Lock()
+		state.detail = &target
+		state.detailVal = nil
+		state.detailErr = nil
+		state.clearLogs()
+		state.seq++
+		s.mu.Unlock()
+		if enter {
+			s.setNotice(state, "Select a container below to open a terminal.", "accent")
+		} else {
+			s.setNotice(state, "Select a container below to follow logs in the terminal.", "accent")
+		}
+		s.refreshDetail(ctx, state)
+		return
+	}
+	container := item.Containers[0].Name
+	target := detailTarget{Kind: cluster.KindPods, Namespace: item.Namespace, Name: item.Name}
+	s.mu.Lock()
+	state.detail = &target
+	state.detailVal = &cluster.ResourceDetail{
+		Kind: cluster.KindPods, Namespace: item.Namespace, Name: item.Name,
+		Status: item.Status, Tone: item.Tone, Health: item.Health, Severity: item.Severity,
+		ContainerItems: append([]cluster.ContainerSummary(nil), item.Containers...),
+	}
+	s.mu.Unlock()
+	if enter {
+		s.insertPodExec(ctx, state, container)
+	} else {
+		s.insertPodLogsCommand(ctx, state, container)
+	}
+}
+
+func (s *Service) commandConfig(state *sessionState) cluster.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := state.cfg
+	cfg.ExecShell = s.cfg.ExecShell
+	cfg.LogTailLines = s.cfg.LogTailLines
+	if state.target.remote {
+		cfg.KubeconfigPath = ""
+	}
+	return cfg
+}
+
+func (s *Service) insertPodExec(ctx context.Context, state *sessionState, container string) {
+	s.mu.Lock()
+	detail := cloneDetailTarget(state.detail)
+	detailVal := cloneDetail(state.detailVal)
+	remote := state.target.remote
+	s.mu.Unlock()
+	if detail == nil || detail.Kind != cluster.KindPods || detailVal == nil {
+		s.setNotice(state, "Open the Pod details before entering a container.", "danger")
+		return
+	}
+	container = strings.TrimSpace(container)
+	if container == "" {
+		if len(detailVal.ContainerItems) > 0 {
+			container = detailVal.ContainerItems[0].Name
+		}
+	}
+	if !detailHasContainer(detailVal, container) {
+		s.setNotice(state, "The selected container is no longer part of this Pod.", "danger")
+		return
+	}
+	command, err := buildExecCommand(commandSpecFor(remote, s.commandConfig(state), detail.Namespace), detail.Name, container)
+	if err != nil {
+		s.setNotice(state, err.Error(), "danger")
+		return
+	}
+	s.insertTerminal(ctx, state, command)
+}
+
+func (s *Service) insertPodLogsCommand(ctx context.Context, state *sessionState, container string) {
+	s.mu.Lock()
+	detail := cloneDetailTarget(state.detail)
+	detailVal := cloneDetail(state.detailVal)
+	remote := state.target.remote
+	s.mu.Unlock()
+	if detail == nil || detail.Kind != cluster.KindPods || detailVal == nil {
+		s.setNotice(state, "Open the Pod details before following logs in the terminal.", "danger")
+		return
+	}
+	container = strings.TrimSpace(container)
+	if container == "" {
+		if len(detailVal.ContainerItems) > 0 {
+			container = detailVal.ContainerItems[0].Name
+		}
+	}
+	if container != "" && !detailHasContainer(detailVal, container) {
+		s.setNotice(state, "The selected container is no longer part of this Pod.", "danger")
+		return
+	}
+	command, err := buildTerminalLogsCommand(commandSpecFor(remote, s.commandConfig(state), detail.Namespace), detail.Name, container)
+	if err != nil {
+		s.setNotice(state, err.Error(), "danger")
+		return
+	}
+	s.insertTerminal(ctx, state, command)
+}
+
+func (s *Service) insertDescribeCommand(ctx context.Context, state *sessionState) {
+	s.mu.Lock()
+	detail := cloneDetailTarget(state.detail)
+	remote := state.target.remote
+	s.mu.Unlock()
+	if detail == nil {
+		return
+	}
+	namespace := detail.Namespace
+	if namespace == "" {
+		namespace = cluster.NamespaceAll
+	}
+	command, err := buildDescribeCommand(commandSpecFor(remote, s.commandConfig(state), namespace), detail.Kind, detail.Namespace, detail.Name)
+	if err != nil {
+		s.setNotice(state, err.Error(), "danger")
+		return
+	}
+	s.insertTerminal(ctx, state, command)
+}
+
+func (s *Service) insertTerminal(ctx context.Context, state *sessionState, command string) {
+	s.mu.Lock()
+	inserter := s.terminal
+	sessionKey := strings.TrimSpace(state.target.sessionKey)
+	remote := state.target.remote
+	connected := state.target.connected
+	s.mu.Unlock()
+	if sessionKey == "" {
+		s.setNotice(state, "Terminal actions are unavailable because this panel has no active session terminal.", "danger")
+		return
+	}
+	if remote && !connected {
+		s.setNotice(state, "The SSH session is disconnected; terminal actions are unavailable.", "danger")
+		return
+	}
+	if inserter == nil {
+		s.setNotice(state, "Terminal actions are unavailable in this version of mterm.", "danger")
+		return
+	}
+	if err := inserter.Insert(ctx, sessionKey, command); err != nil {
+		s.setNotice(state, "Unable to insert command: "+clipText(err.Error(), 180), "danger")
+		return
+	}
+	s.setNotice(state, "Command inserted into the terminal — review and press Enter to run.", "success")
+}
+
+func detailHasContainer(detail *cluster.ResourceDetail, container string) bool {
+	if detail == nil || container == "" {
+		return false
+	}
+	for _, item := range detail.ContainerItems {
+		if item.Name == container {
+			return true
+		}
+	}
+	return false
 }
 
 type actionPayload struct {
@@ -533,11 +893,9 @@ func (s *Service) applySelection(ctx context.Context, state *sessionState, conte
 		s.mu.Lock()
 		state.cfg = remoteManager.Config()
 		state.globalErr = nil
-		state.detail = nil
-		state.detailVal = nil
-		state.detailErr = nil
-		state.targets = nil
-		state.clearLogs()
+		state.cfg.ExecShell = s.cfg.ExecShell
+		state.cfg.LogTailLines = s.cfg.LogTailLines
+		resetBrowseLocked(state)
 		state.seq++
 		s.mu.Unlock()
 	} else {
@@ -563,11 +921,7 @@ func (s *Service) applySelection(ctx context.Context, state *sessionState, conte
 		s.mu.Lock()
 		state.cfg = local.Config()
 		state.globalErr = nil
-		state.detail = nil
-		state.detailVal = nil
-		state.detailErr = nil
-		state.targets = nil
-		state.clearLogs()
+		resetBrowseLocked(state)
 		state.seq++
 		s.mu.Unlock()
 	}
@@ -607,11 +961,8 @@ func (s *Service) connectKubeconfig(ctx context.Context, state *sessionState, pa
 	state.globalErr = nil
 	state.data = cluster.ViewData{}
 	state.hasData = false
-	state.detail = nil
-	state.detailVal = nil
-	state.detailErr = nil
-	state.targets = nil
-	state.clearLogs()
+	state.changeKubeconfig = false
+	resetBrowseLocked(state)
 	state.seq++
 	s.mu.Unlock()
 	if !s.statePaused(state) && s.canRefresh(state) {
@@ -636,7 +987,10 @@ func (s *Service) reload(ctx context.Context, state *sessionState) {
 		}
 		s.mu.Lock()
 		state.cfg = rm.Config()
+		state.cfg.ExecShell = s.cfg.ExecShell
+		state.cfg.LogTailLines = s.cfg.LogTailLines
 		state.globalErr = nil
+		resetBrowseLocked(state)
 		state.seq++
 		s.mu.Unlock()
 	} else {
@@ -659,6 +1013,7 @@ func (s *Service) reload(ctx context.Context, state *sessionState) {
 		s.mu.Lock()
 		state.cfg = local.Config()
 		state.globalErr = nil
+		resetBrowseLocked(state)
 		state.seq++
 		s.mu.Unlock()
 	}
@@ -675,6 +1030,24 @@ func (s *Service) setGlobalError(state *sessionState, err error) {
 	s.mu.Unlock()
 }
 
+func resetBrowseLocked(state *sessionState) {
+	state.detail = nil
+	state.detailVal = nil
+	state.detailErr = nil
+	state.targets = nil
+	state.items = nil
+	state.relation = nil
+	state.query = ""
+	state.healthFilter = ""
+	state.sortBy = "name"
+	state.reveal = defaultReveal
+	state.formEpoch++
+	state.podContainer = ""
+	state.terminalNotice = ""
+	state.terminalTone = ""
+	state.clearLogs()
+}
+
 func (s *Service) refreshState(ctx context.Context, state *sessionState) {
 	s.mu.Lock()
 	if s.closed || state == nil || state.paused {
@@ -687,12 +1060,14 @@ func (s *Service) refreshState(ctx context.Context, state *sessionState) {
 		return
 	}
 	kind := state.active
+	relation := state.relation
 	seq := state.seq
 	remoteManager := state.remote
 	local := s.local
 	remote := state.target.remote
 	connected := state.target.connected
 	kubeconfig := strings.TrimSpace(state.cfg.KubeconfigPath)
+	previousData := state.data
 	s.mu.Unlock()
 	if remote && (!connected || remoteManager == nil) {
 		return
@@ -717,7 +1092,36 @@ func (s *Service) refreshState(ctx context.Context, state *sessionState) {
 		data cluster.ViewData
 		err  error
 	)
-	if remote {
+	if kind == cluster.KindPods && relation != nil {
+		var (
+			items     []cluster.ResourceItem
+			truncated bool
+		)
+		if remote {
+			items, truncated, err = remoteManager.LoadRelatedPods(ctx, relation.Namespace, relation.LabelSelector, relation.FieldSelector)
+		} else {
+			items, truncated, err = local.LoadRelatedPods(ctx, relation.Namespace, relation.LabelSelector, relation.FieldSelector)
+		}
+		if err == nil {
+			data = previousData
+			data.ActiveKind = cluster.KindPods
+			data.Items = items
+			data.Truncated = truncated
+			data.Error = nil
+			data.Overview = nil
+			if remote {
+				cfg := remoteManager.Config()
+				data.Context = cfg.Context
+				data.Contexts = append([]string(nil), remoteManager.Contexts()...)
+				data.Namespaces = append([]string(nil), remoteManager.Namespaces()...)
+			} else {
+				cfg := local.Config()
+				data.Context = cfg.Context
+				data.Contexts = append([]string(nil), local.Contexts()...)
+				data.Namespaces = append([]string(nil), local.Namespaces()...)
+			}
+		}
+	} else if remote {
 		data, err = remoteManager.ViewData(ctx, kind)
 	} else {
 		data, err = local.ViewData(ctx, kind)
@@ -737,6 +1141,8 @@ func (s *Service) refreshState(ctx context.Context, state *sessionState) {
 	}
 	if remote {
 		state.cfg = remoteManager.Config()
+		state.cfg.ExecShell = s.cfg.ExecShell
+		state.cfg.LogTailLines = s.cfg.LogTailLines
 	} else {
 		state.cfg = local.Config()
 	}
@@ -746,15 +1152,25 @@ func (s *Service) refreshState(ctx context.Context, state *sessionState) {
 	if data.ActiveKind != "" {
 		state.active = data.ActiveKind
 	}
-	state.targets = rebuildTargets(data.Items)
+	state.targets, state.items = indexResources(data)
 }
 
-func rebuildTargets(items []cluster.ResourceItem) map[string]detailTarget {
-	out := make(map[string]detailTarget, len(items))
-	for _, item := range items {
-		out[detailID(item.Kind, item.Namespace, item.Name)] = detailTarget{Kind: item.Kind, Namespace: item.Namespace, Name: item.Name}
+func indexResources(data cluster.ViewData) (map[string]detailTarget, map[string]cluster.ResourceItem) {
+	targets := make(map[string]detailTarget)
+	items := make(map[string]cluster.ResourceItem)
+	add := func(list []cluster.ResourceItem) {
+		for _, item := range list {
+			id := detailID(item.Kind, item.Namespace, item.Name)
+			targets[id] = detailTarget{Kind: item.Kind, Namespace: item.Namespace, Name: item.Name}
+			items[id] = item
+		}
 	}
-	return out
+	add(data.Items)
+	if data.Overview != nil {
+		add(data.Overview.Attention)
+		add(data.Overview.RecentEvents)
+	}
+	return targets, items
 }
 
 func detailID(kind, namespace, name string) string {
@@ -809,10 +1225,29 @@ func (s *Service) refreshDetail(ctx context.Context, state *sessionState) {
 	}
 }
 
-func (s *Service) loadPodLogs(ctx context.Context, state *sessionState) {
+func (s *Service) loadPodLogs(ctx context.Context, state *sessionState, container string) {
 	s.mu.Lock()
 	target := state.detail
 	if target == nil || target.Kind != cluster.KindPods {
+		s.mu.Unlock()
+		return
+	}
+	detailVal := cloneDetail(state.detailVal)
+	container = strings.TrimSpace(container)
+	if container == "" {
+		container = strings.TrimSpace(state.podContainer)
+	}
+	if detailVal != nil && len(detailVal.ContainerItems) > 0 {
+		if container == "" {
+			container = detailVal.ContainerItems[0].Name
+		}
+		if container != "" && !detailHasContainer(detailVal, container) {
+			container = ""
+		}
+	}
+	if container == "" {
+		info := cluster.ErrorInfo{Kind: "pod logs", Message: "select a valid container before loading logs"}
+		state.podErr = &info
 		s.mu.Unlock()
 		return
 	}
@@ -833,9 +1268,9 @@ func (s *Service) loadPodLogs(ctx context.Context, state *sessionState) {
 		err  error
 	)
 	if remote {
-		logs, err = remoteManager.PodLogs(ctx, target.Namespace, target.Name)
+		logs, err = remoteManager.PodLogs(ctx, target.Namespace, target.Name, container)
 	} else {
-		logs, err = local.PodLogs(ctx, target.Namespace, target.Name)
+		logs, err = local.PodLogs(ctx, target.Namespace, target.Name, container)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -853,6 +1288,7 @@ func (s *Service) loadPodLogs(ctx context.Context, state *sessionState) {
 	state.podErr = nil
 	state.podLogs = cluster.BoundedLogs(logs)
 	state.podLoaded = true
+	state.podContainer = container
 	if state.globalErr != nil && state.globalErr.Kind == "permission" {
 		state.globalErr = nil
 	}
@@ -862,6 +1298,7 @@ func (state *sessionState) clearLogs() {
 	state.podLogs = ""
 	state.podLoaded = false
 	state.podErr = nil
+	state.podContainer = ""
 }
 
 func (s *Service) view(state *sessionState) pluginapi.UIResponse {
@@ -878,8 +1315,15 @@ func (s *Service) view(state *sessionState) pluginapi.UIResponse {
 		data: cloneViewData(state.data), hasData: state.hasData,
 		detail: cloneDetailTarget(state.detail), detailVal: cloneDetail(state.detailVal),
 		detailErr: cloneErrorInfo(state.detailErr), podLogs: state.podLogs, podLoaded: state.podLoaded,
-		podErr: cloneErrorInfo(state.podErr), globalErr: cloneErrorInfo(state.globalErr),
+		podContainer: state.podContainer,
+		podErr:       cloneErrorInfo(state.podErr), globalErr: cloneErrorInfo(state.globalErr),
 		targets: cloneTargets(state.targets),
+		query:   state.query, healthFilter: state.healthFilter, sortBy: state.sortBy, reveal: state.reveal,
+		formEpoch:        state.formEpoch,
+		relation:         cloneRelation(state.relation),
+		changeKubeconfig: state.changeKubeconfig,
+		terminalNotice:   state.terminalNotice, terminalTone: state.terminalTone,
+		canInsertTerminal: s.terminal != nil && state.target.sessionKey != "" && (!state.target.remote || state.target.connected),
 	}
 	closed := s.closed
 	hasRemote := state.remote != nil
@@ -914,6 +1358,14 @@ func cloneTargets(in map[string]detailTarget) map[string]detailTarget {
 	return out
 }
 
+func cloneRelation(in *relationFilter) *relationFilter {
+	if in == nil {
+		return nil
+	}
+	copy := *in
+	return &copy
+}
+
 func cloneErrorInfo(in *cluster.ErrorInfo) *cluster.ErrorInfo {
 	if in == nil {
 		return nil
@@ -940,6 +1392,7 @@ func cloneDetail(in *cluster.ResourceDetail) *cluster.ResourceDetail {
 	copy.Annotations = append([]cluster.ResourceField(nil), in.Annotations...)
 	copy.Conditions = append([]cluster.ResourceField(nil), in.Conditions...)
 	copy.Containers = append([]cluster.ResourceField(nil), in.Containers...)
+	copy.ContainerItems = append([]cluster.ContainerSummary(nil), in.ContainerItems...)
 	copy.Owners = append([]cluster.ResourceField(nil), in.Owners...)
 	copy.Events = append([]cluster.ResourceItem(nil), in.Events...)
 	return &copy
@@ -953,6 +1406,7 @@ func cloneViewData(in cluster.ViewData) cluster.ViewData {
 	if in.Overview != nil {
 		copy := *in.Overview
 		copy.Counts = append([]cluster.OverviewCount(nil), in.Overview.Counts...)
+		copy.Attention = append([]cluster.ResourceItem(nil), in.Overview.Attention...)
 		copy.RecentEvents = append([]cluster.ResourceItem(nil), in.Overview.RecentEvents...)
 		copy.Warnings = append([]cluster.ErrorInfo(nil), in.Overview.Warnings...)
 		out.Overview = &copy

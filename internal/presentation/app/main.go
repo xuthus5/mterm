@@ -283,6 +283,7 @@ type app struct {
 	tunnelVersion          *ui.Signal[int]
 	tunnelFormPane         string
 	sessionDockMode        map[string]string
+	dockStack              map[string][]string
 	tunnelDockOpen         map[string]bool
 	tunnelProfiles         *ui.Signal[[]model.TunnelProfile]
 	tunnelQuery            *ui.Signal[string]
@@ -491,6 +492,7 @@ func newApp() *app {
 		tunnelMsg:              ui.NewSignal(""),
 		tunnelVersion:          ui.NewSignal(0),
 		sessionDockMode:        map[string]string{},
+		dockStack:              map[string][]string{},
 		tunnelDockOpen:         map[string]bool{},
 		tunnelProfiles:         ui.NewSignalFunc([]model.TunnelProfile(nil), func(a, b []model.TunnelProfile) bool { return reflect.DeepEqual(a, b) }),
 		tunnelQuery:            ui.NewSignal(""),

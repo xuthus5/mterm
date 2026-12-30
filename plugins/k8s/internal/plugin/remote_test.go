@@ -27,9 +27,12 @@ type pluginRemoteSource struct {
 	logs         string
 	contextCalls int
 	listCalls    int
-	getCalls     int
-	logCalls     int
-	listErr      error
+	listPodCalls []struct {
+		namespace, labelSelector, fieldSelector string
+	}
+	getCalls int
+	logCalls int
+	listErr  error
 }
 
 func (s *pluginRemoteSource) Contexts(context.Context) ([]string, string, error) {
@@ -73,6 +76,73 @@ func (s *pluginRemoteSource) List(_ context.Context, _, namespace, kind string) 
 	}
 }
 
+func (s *pluginRemoteSource) ListPods(_ context.Context, _, namespace, labelSelector, fieldSelector string) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listCalls++
+	s.listPodCalls = append(s.listPodCalls, struct {
+		namespace, labelSelector, fieldSelector string
+	}{namespace: namespace, labelSelector: labelSelector, fieldSelector: fieldSelector})
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	items := make([]corev1.Pod, 0, len(s.pods))
+	for _, item := range s.pods {
+		if namespace != "" && namespace != cluster.NamespaceAll && item.Namespace != namespace {
+			continue
+		}
+		if labelSelector != "" && !podMatchesLabelSelector(item, labelSelector) {
+			continue
+		}
+		if fieldSelector != "" && !podMatchesFieldSelector(item, fieldSelector) {
+			continue
+		}
+		items = append(items, item)
+	}
+	raw, _ := json.Marshal(corev1.PodList{Items: items})
+	return raw, nil
+}
+
+func podMatchesLabelSelector(pod corev1.Pod, selector string) bool {
+	for _, term := range strings.Split(selector, ",") {
+		kv := strings.SplitN(term, "=", 2)
+		if len(kv) != 2 || pod.Labels[kv[0]] != kv[1] {
+			return false
+		}
+	}
+	return true
+}
+
+func podMatchesFieldSelector(pod corev1.Pod, selector string) bool {
+	for _, term := range strings.Split(selector, ",") {
+		kv := strings.SplitN(term, "=", 2)
+		if len(kv) != 2 {
+			return false
+		}
+		switch kv[0] {
+		case "spec.nodeName":
+			if pod.Spec.NodeName != kv[1] {
+				return false
+			}
+		case "metadata.name":
+			if pod.Name != kv[1] {
+				return false
+			}
+		case "metadata.namespace":
+			if pod.Namespace != kv[1] {
+				return false
+			}
+		case "status.phase":
+			if string(pod.Status.Phase) != kv[1] {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (s *pluginRemoteSource) Get(_ context.Context, _, _, kind, name string) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,8 +175,13 @@ func remotePluginSession(key, hostID, hostName string, connected bool) *pluginap
 func remotePod(name, namespace string) corev1.Pod {
 	return corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx:1.27"}}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.9"},
+		Spec:       corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "app", Image: "nginx:1.27"}}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning, PodIP: "10.0.0.9",
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
 	}
 }
 

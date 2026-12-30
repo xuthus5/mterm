@@ -1205,6 +1205,8 @@ const (
 	T1270 = "检查更新"
 	T1271 = "手动检查最新稳定版本；下载、校验签名与重启由 MyGo 更新窗口完成。"
 	T1272 = "检查更新…"
+	T1273 = "关闭 AI 会话助手"
+	T1274 = "关闭当前面板"
 )
 
 // Runtime plugin system copy (插件中心、会话工具坞与更新管理).
@@ -1372,6 +1374,12 @@ const (
 	PluginManifestInvalid         = "插件清单或签名校验失败"
 	PluginConfirmPublisher        = "我确认以上发布者公钥指纹"
 	PluginPublisherConfirmHint    = "首次安装会固定该发布者公钥，后续更新必须使用同一公钥签名。"
+	PluginMismatchWarning         = "检测到来源或发布者公钥与本地信任记录不一致"
+	PluginMismatchForceCheckbox   = "我了解风险，仍要强制使用当前来源/发布者公钥"
+	PluginMismatchForceHint       = "强制确认只覆盖来源或固定发布者公钥的不一致；包签名无效、内容摘要或 Manifest 被篡改仍会被拒绝，来源/公钥审计记录会保留。"
+	PluginMismatchForceRequired   = "请先勾选强制确认选项，再继续安装或更新"
+	PluginMismatchExpected        = "本地信任记录"
+	PluginMismatchActual          = "当前插件包/来源"
 	PluginInstallBusy             = "正在安装插件…"
 	PluginUpdateBusy              = "正在安装更新…"
 	PluginConfigBusy              = "正在保存配置…"

@@ -115,18 +115,19 @@ internal/application/
 - CPU/网络速率按前后快照差分计算；第一帧显示“采集中”，不能把累计值当瞬时速率。
 - 进程列表只返回有限 top N（默认 100，可按名称筛选），不返回命令行完整参数，避免凭据出现在 UI/日志。
 - 磁盘挂载点、网络接口和 hostname 长度有限；控制字符过滤，列表在 UI 中单行省略并提供完整 Tooltip。
-- 只有内存结构，不落盘历史；每项最多保留最近 60 个差分点用于 sparkline，窗口缩放/插件停用时释放。
+- 只有内存结构，不落盘历史；CPU、内存、swap、load、磁盘峰值和网络 RX/TX/总吞吐每项最多保留最近 60 个差分点用于 sparkline/图表，窗口缩放/插件停用时释放。
 
 ## 5. UI 设计
 
 ### 5.1 工具坞
 
-- 顶部显示插件名、Target（`Remote SSH · <host>` 或 `Local`）、采集状态（Live/Paused/Unavailable/Disconnected/Permission required）、刷新间隔、暂停/继续按钮。
-- 概览卡片：CPU、内存、磁盘、网络和 uptime；卡片显示当前值、容量/速率单位和简单趋势。
-- CPU 卡片提供总利用率和每核摘要；内存卡片显示 used/total/available；磁盘按挂载点显示使用率；网络按接口显示 RX/TX 速率。
-- 一个资源详情列表使用声明式 `list/table` 组件，支持名称筛选和按 CPU/内存/大小排序；长名称、接口和挂载点不得覆盖相邻列。
-- 进程页只读；P0 不提供“结束进程”按钮。
-- 状态 badge 使用核心语义颜色，不在插件 Manifest 中传任意 CSS 颜色。
+- 顶部工具栏显示插件名、采集状态（Live/Paused/Unavailable/Disconnected/Permission required）、暂停/继续和刷新按钮；概览区用 `grid` 展示 Target 徽标、采样间隔、Host、Uptime、Platform 与 Last sample。
+- `Golden Signals` 区使用四个 `stat` 指标卡展示 CPU、内存、磁盘峰值和网络吞吐：大号着色当前值、补充说明、进度条、60 点 sparkline，并按阈值语义（success/warning/danger）着色。
+- CPU 区绘制 CPU 利用率面积折线图、按核热度的 `progress` 网格与 Load 压力折线图；内存区绘制利用率折线图与 RAM/Swap 进度条。
+- 网络区绘制 RX/TX 双序列吞吐折线图，并以 `list` 展示接口的实时速率、累计流量、错误和丢包（带语义色徽标）；磁盘区以 `list` 展示挂载点使用率、文件系统、已用/总量/可用空间。
+- 进程区使用声明式表格展示 PID、名称、状态、CPU%、内存%和 RSS，支持名称筛选、按 CPU/内存排序和采样间隔设置；长名称、接口和挂载点单行省略并提供 Tooltip，不覆盖相邻列。
+- 任一黄金指标达到 warning/danger 阈值时，在顶部显示汇总的资源压力 banner；进程页只读，P0 不提供“结束进程”按钮。
+- 所有强调色只通过声明式 `tone` 从宿主主题选择，不在插件 Manifest 或 UI 中传任意 CSS 颜色。
 - 远端断开、远端缺权限或远端读取失败时显示明确 banner；此时不得展示本机快照。
 
 ### 5.2 刷新策略

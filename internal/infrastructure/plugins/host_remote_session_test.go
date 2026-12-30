@@ -27,6 +27,29 @@ type fakeSessionReadPort struct {
 	err      error
 }
 
+type fakeSessionTerminalPort struct {
+	mu    sync.Mutex
+	calls []struct {
+		hostID  string
+		paneKey string
+		remote  bool
+		text    string
+	}
+	err error
+}
+
+func (f *fakeSessionTerminalPort) Insert(_ context.Context, hostID, paneKey string, remote bool, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, struct {
+		hostID  string
+		paneKey string
+		remote  bool
+		text    string
+	}{hostID: hostID, paneKey: paneKey, remote: remote, text: text})
+	return f.err
+}
+
 func (f *fakeSessionReadPort) SystemSnapshot(_ context.Context, hostID, paneKey string) (pluginapi.SessionSystemSnapshot, error) {
 	f.mu.Lock()
 	f.systemReq = append(f.systemReq, [2]string{hostID, paneKey})
@@ -107,6 +130,18 @@ func TestPluginRemoteSessionHostCallsRequirePermissionsAndBinding(t *testing.T) 
 	var kubeTarget hostSessionKubectlParams
 	if err := json.Unmarshal(f.host.invokes[1].Params, &kubeTarget); err != nil || kubeTarget.HostID != "h1" || kubeTarget.PaneKey != "pane-1" || kubeTarget.Operation != "list" || kubeTarget.Resource != "pods" {
 		t.Fatalf("kubectl target = %+v, %v", kubeTarget, err)
+	}
+	_, err = hostCall(t, f, item, context.Background(), hostMethodSessionKubectl, map[string]any{
+		"sessionKey": "pane-1", "operation": "list", "resource": "pods", "namespace": "default", "context": "prod",
+		"labelSelector": "app=web", "fieldSelector": "spec.nodeName=node-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selectorTarget hostSessionKubectlParams
+	if err := json.Unmarshal(f.host.invokes[len(f.host.invokes)-1].Params, &selectorTarget); err != nil ||
+		selectorTarget.LabelSelector != "app=web" || selectorTarget.FieldSelector != "spec.nodeName=node-1" {
+		t.Fatalf("selector kubectl target = %+v, %v", selectorTarget, err)
 	}
 	if len(f.host.leases) != 0 {
 		t.Fatalf("remote read unexpectedly entered approval path: %+v", f.host.leases)
@@ -217,7 +252,7 @@ func TestHostBridgeRemoteSessionReadsDoNotDependOnAI(t *testing.T) {
 		snapshot: pluginapi.SessionSystemSnapshot{Hostname: "remote-host"},
 		result:   pluginapi.SessionKubectlResult{Contexts: []string{"prod"}, CurrentContext: "prod"},
 	}
-	bridge := NewHostBridge(nil, read)
+	bridge := NewHostBridge(nil, read, nil)
 	caller := bridgeCaller("com.example.bridge", plugin.PermissionSessionContext, plugin.PermissionSessionSystemRead, plugin.PermissionSessionK8sRead)
 	result, err := bridge.Invoke(context.Background(), caller, "session.system.snapshot", json.RawMessage(`{"host_id":"h1","pane_key":"pane-1"}`))
 	if err != nil {
@@ -270,7 +305,7 @@ func TestHostBridgeMapsSessionReadErrorReasons(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.reason, func(t *testing.T) {
 			read := &fakeSessionReadPort{err: &application.SessionReadError{Reason: tc.reason, Message: "token=secret " + tc.reason}}
-			bridge := NewHostBridge(nil, read)
+			bridge := NewHostBridge(nil, read, nil)
 			caller := bridgeCaller("com.example.bridge", plugin.PermissionSessionContext, plugin.PermissionSessionSystemRead, plugin.PermissionSessionK8sRead)
 			var err error
 			if tc.snapshot {
@@ -283,5 +318,127 @@ func TestHostBridgeMapsSessionReadErrorReasons(t *testing.T) {
 				t.Fatalf("session read error leaked secret: %v", err)
 			}
 		})
+	}
+}
+
+func TestPluginHostTerminalInsertPermissionsBindingAndAudit(t *testing.T) {
+	f := newPluginFixture(t)
+	item := plugin.Installation{
+		ID: "com.example.terminal", Name: "Terminal", ActiveVersion: "0.3.0", Version: "0.3.0",
+		Trust: plugin.TrustOfficial, Source: "bundled",
+		Permissions:        []string{plugin.PermissionSessionContext, plugin.PermissionSessionTerminalInsert},
+		GrantedPermissions: []string{plugin.PermissionSessionContext, plugin.PermissionSessionTerminalInsert},
+	}
+	f.manager.rememberSession(item.ID, application.PluginSession{
+		Key: "pane-1", TabKey: "tab-1", PaneKey: "pane-1", HostID: "h1", HostName: "web-1", Connected: true, Remote: true,
+	})
+	const command = "kubectl --context prod -n default exec -it web-1 -c web -- sh"
+	if _, err := hostCall(t, f, item, context.Background(), hostMethodSessionTerminalInsert, map[string]any{"sessionKey": "pane-1", "text": command}); err != nil {
+		t.Fatalf("terminal insert host call: %v", err)
+	}
+	if len(f.host.invokes) != 1 || f.host.invokes[0].Operation != "session.terminal.insert" {
+		t.Fatalf("terminal insert bridge invokes = %+v", f.host.invokes)
+	}
+	var internal hostSessionTerminalInsertParams
+	if err := json.Unmarshal(f.host.invokes[0].Params, &internal); err != nil || internal.HostID != "h1" || internal.PaneKey != "pane-1" || !internal.Remote || internal.Text != command {
+		t.Fatalf("terminal insert target = %+v, %v params=%s", internal, err, f.host.invokes[0].Params)
+	}
+	foundAudit := false
+	for _, audit := range f.audits {
+		if audit.Action != hostMethodSessionTerminalInsert {
+			continue
+		}
+		foundAudit = true
+		if audit.Status != "success" || audit.Risk != "elevated" || audit.TargetHost != "h1" {
+			t.Fatalf("terminal insert audit = %+v", audit)
+		}
+		if strings.Contains(audit.ArgumentsSummary, command) || !strings.Contains(audit.ArgumentsSummary, `"textLength":`) {
+			t.Fatalf("terminal insert audit summary = %q", audit.ArgumentsSummary)
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("terminal insert audit missing: %+v", f.audits)
+	}
+
+	// Missing terminal permission is denied before reaching the bridge.
+	noPerm := item
+	noPerm.GrantedPermissions = []string{plugin.PermissionSessionContext}
+	before := len(f.host.invokes)
+	_, err := hostCall(t, f, noPerm, context.Background(), hostMethodSessionTerminalInsert, map[string]any{"sessionKey": "pane-1", "text": command})
+	requireHostError(t, err, hostErrPermission, "session:terminal-insert")
+	if len(f.host.invokes) != before {
+		t.Fatal("missing terminal permission reached the bridge")
+	}
+
+	// Control characters and newlines are rejected before reaching the bridge.
+	_, err = hostCall(t, f, item, context.Background(), hostMethodSessionTerminalInsert, map[string]any{"sessionKey": "pane-1", "text": "kubectl get pods\n"})
+	requireHostErrorReason(t, err, hostErrInvalid, pluginapi.HostErrorReasonInvalidText)
+	if len(f.host.invokes) != before {
+		t.Fatal("invalid terminal text reached the bridge")
+	}
+
+	// Disconnected remote sessions cannot receive terminal input.
+	f.manager.rememberSession(item.ID, application.PluginSession{Key: "pane-off", PaneKey: "pane-off", HostID: "h1", Connected: false, Remote: true})
+	_, err = hostCall(t, f, item, context.Background(), hostMethodSessionTerminalInsert, map[string]any{"sessionKey": "pane-off", "text": command})
+	requireHostErrorReason(t, err, hostErrUnavailable, pluginapi.HostErrorReasonSessionDisconnected)
+
+	// A plugin cannot insert into a session it did not bind.
+	_, err = hostCall(t, f, item, context.Background(), hostMethodSessionTerminalInsert, map[string]any{"sessionKey": "unknown-pane", "text": command})
+	requireHostErrorReason(t, err, hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable)
+
+	// Local shell sessions use the same host binding with an empty host ID.
+	f.manager.rememberSession(item.ID, application.PluginSession{Key: "local-1", PaneKey: "local-1", Connected: true})
+	if _, err := hostCall(t, f, item, context.Background(), hostMethodSessionTerminalInsert, map[string]any{"sessionKey": "local-1", "text": command}); err != nil {
+		t.Fatalf("local terminal insert host call: %v", err)
+	}
+	lastInvoke := f.host.invokes[len(f.host.invokes)-1]
+	var localInternal hostSessionTerminalInsertParams
+	if err := json.Unmarshal(lastInvoke.Params, &localInternal); err != nil || localInternal.HostID != "" || localInternal.PaneKey != "local-1" || localInternal.Remote {
+		t.Fatalf("local terminal insert target = %+v, %v", localInternal, err)
+	}
+}
+
+func TestHostBridgeTerminalInsertMapsErrorsAndRequiresPermissions(t *testing.T) {
+	terminal := &fakeSessionTerminalPort{}
+	bridge := NewHostBridge(nil, nil, terminal)
+	caller := bridgeCaller("com.example.bridge", plugin.PermissionSessionContext, plugin.PermissionSessionTerminalInsert)
+	result, err := bridge.Invoke(context.Background(), caller, "session.terminal.insert",
+		json.RawMessage(`{"host_id":"h1","pane_key":"pane-1","remote":true,"text":"kubectl get pods"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inserted, ok := result.(pluginapi.SessionTerminalInsertResult)
+	if !ok || !inserted.Inserted || inserted.Length != len("kubectl get pods") {
+		t.Fatalf("terminal insert result = %#v", result)
+	}
+	if len(terminal.calls) != 1 || terminal.calls[0].hostID != "h1" || terminal.calls[0].paneKey != "pane-1" || !terminal.calls[0].remote {
+		t.Fatalf("terminal insert calls = %+v", terminal.calls)
+	}
+
+	_, err = bridge.Invoke(context.Background(), bridgeCaller("com.example.bridge", plugin.PermissionSessionTerminalInsert), "session.terminal.insert",
+		json.RawMessage(`{"pane_key":"pane-1","text":"kubectl"}`))
+	requireHostError(t, err, hostErrPermission, "session:context")
+	_, err = bridge.Invoke(context.Background(), bridgeCaller("com.example.bridge", plugin.PermissionSessionContext), "session.terminal.insert",
+		json.RawMessage(`{"pane_key":"pane-1","text":"kubectl"}`))
+	requireHostError(t, err, hostErrPermission, "session:terminal-insert")
+
+	cases := []struct {
+		reason string
+		code   int
+	}{
+		{application.SessionTerminalReasonUnavailable, hostErrUnavailable},
+		{application.SessionTerminalReasonBusy, hostErrUnavailable},
+		{application.SessionTerminalReasonSessionMismatch, hostErrUnavailable},
+		{application.SessionTerminalReasonSessionDisconnected, hostErrUnavailable},
+		{application.SessionTerminalReasonInvalidText, hostErrInvalid},
+	}
+	for _, tc := range cases {
+		terminal.err = &application.SessionTerminalError{Reason: tc.reason, Message: "token=secret " + tc.reason}
+		_, err := bridge.Invoke(context.Background(), caller, "session.terminal.insert",
+			json.RawMessage(`{"host_id":"h1","pane_key":"pane-1","remote":true,"text":"kubectl"}`))
+		requireHostErrorReason(t, err, tc.code, tc.reason)
+		if strings.Contains(err.Error(), "secret") {
+			t.Fatalf("terminal insert error leaked secret: %v", err)
+		}
 	}
 }

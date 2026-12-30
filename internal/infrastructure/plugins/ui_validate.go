@@ -14,12 +14,16 @@ import (
 
 var allowedViewTypes = map[string]bool{
 	"page": true, "section": true, "row": true, "stack": true, "card": true,
+	"grid": true, "stat": true, "chart": true,
+	"tabs": true,
 	"text": true, "markdown": true, "code": true, "log": true,
 	"list": true, "table": true, "status": true, "progress": true, "badge": true,
 	"form": true, "text_input": true, "textarea": true, "select": true, "switch": true, "number": true,
 	"button": true, "toolbar": true, "confirm": true,
 	"empty": true, "banner": true, "error": true,
 }
+
+var allowedChartFormats = map[string]bool{"": true, "number": true, "percent": true, "bytes": true, "rate": true}
 
 type viewStats struct {
 	nodes       int
@@ -102,12 +106,68 @@ func validateView(v pluginapi.View, depth int, stats *viewStats) error {
 	if v.Min != nil && v.Max != nil && *v.Min > *v.Max {
 		return errors.New("插件 UI 数值范围无效")
 	}
+	if v.GridColumns < 0 || v.GridColumns > 8 {
+		return errors.New("插件 UI 网格列数无效")
+	}
+	if !allowedChartFormats[v.Format] {
+		return errors.New("插件 UI 图表格式无效")
+	}
 	if len(v.Options) > 100 {
 		return errors.New("插件 UI 选项超过上限")
+	}
+	if len(v.Tabs) > 32 {
+		return errors.New("插件 UI 页签超过上限")
+	}
+	seenTabs := map[string]bool{}
+	for _, tab := range v.Tabs {
+		if len(tab.Value) > 128 || tab.Value == "" || seenTabs[tab.Value] {
+			return errors.New("插件 UI 页签值无效或重复")
+		}
+		if len(tab.Label) > 256 || len(tab.Badge) > 64 || len(tab.Tone) > 32 {
+			return errors.New("插件 UI 页签文本超过上限")
+		}
+		seenTabs[tab.Value] = true
+		if len(tab.ActionID) > 128 || containsDisallowedControl(tab.ActionID, false) {
+			return errors.New("插件 UI 页签动作无效")
+		}
+		if !tab.Disabled && tab.ActionID == "" {
+			return errors.New("插件 UI 启用页签缺少动作标识")
+		}
+		for _, text := range []string{tab.Label, tab.Badge, tab.Tone} {
+			if !utf8.ValidString(text) || containsDisallowedControl(text, true) {
+				return errors.New("插件 UI 页签文本无效")
+			}
+			stats.textBytes += len(text)
+			if stats.textBytes > pluginapi.MaxUITextBytes {
+				return errors.New("插件 UI 总文本超过上限")
+			}
+		}
 	}
 	for _, value := range v.Values {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
 			return errors.New("插件 UI 趋势值无效")
+		}
+	}
+	if len(v.Series) > 4 {
+		return errors.New("插件 UI 图表序列超过上限")
+	}
+	for _, series := range v.Series {
+		if len(series.Values) > 60 {
+			return errors.New("插件 UI 趋势点超过上限")
+		}
+		for _, text := range []string{series.Label, series.Tone} {
+			if !utf8.ValidString(text) || containsDisallowedControl(text, true) {
+				return errors.New("插件 UI 图表序列文本无效")
+			}
+			stats.textBytes += len(text)
+			if stats.textBytes > pluginapi.MaxUITextBytes {
+				return errors.New("插件 UI 总文本超过上限")
+			}
+		}
+		for _, value := range series.Values {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return errors.New("插件 UI 趋势值无效")
+			}
 		}
 	}
 	if math.IsNaN(v.Progress) || math.IsInf(v.Progress, 0) || math.IsNaN(v.Total) || math.IsInf(v.Total, 0) {
@@ -190,6 +250,36 @@ func validateView(v pluginapi.View, depth int, stats *viewStats) error {
 			stats.textBytes += len(text)
 			if stats.textBytes > pluginapi.MaxUITextBytes {
 				return errors.New("插件 UI 总文本超过上限")
+			}
+		}
+		if len(item.Actions) > 4 {
+			return errors.New("插件列表项操作超过上限")
+		}
+		seenActions := map[string]bool{}
+		for _, action := range item.Actions {
+			if len(action.ID) > 64 || len(action.ActionID) > 128 || containsDisallowedControl(action.ID, false) || containsDisallowedControl(action.ActionID, false) {
+				return errors.New("插件列表项操作标识无效")
+			}
+			if len(action.Label) > 64 || len(action.Tone) > 32 {
+				return errors.New("插件列表项操作文本超过上限")
+			}
+			if action.ActionID == "" && !action.Disabled {
+				return errors.New("插件列表项启用操作缺少动作标识")
+			}
+			if action.ID != "" {
+				if seenActions[action.ID] {
+					return errors.New("插件列表项操作标识重复")
+				}
+				seenActions[action.ID] = true
+			}
+			for _, text := range []string{action.Label, action.Tone} {
+				if !utf8.ValidString(text) || containsDisallowedControl(text, true) {
+					return errors.New("插件列表项操作文本无效")
+				}
+				stats.textBytes += len(text)
+				if stats.textBytes > pluginapi.MaxUITextBytes {
+					return errors.New("插件 UI 总文本超过上限")
+				}
 			}
 		}
 		if len(item.ID) > 128 || len(item.ActionID) > 128 || len(item.Fields) > 32 {

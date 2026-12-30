@@ -14,6 +14,33 @@ type HostRemoteSource struct {
 	sessionKey string
 }
 
+type HostTerminalInserter struct {
+	host *pluginapi.HostClient
+}
+
+func NewHostTerminalInserter(host *pluginapi.HostClient) *HostTerminalInserter {
+	return &HostTerminalInserter{host: host}
+}
+
+// Insert asks the host to paste command text into the terminal bound to
+// sessionKey. It never submits Enter; the user reviews and executes.
+func (i *HostTerminalInserter) Insert(ctx context.Context, sessionKey, text string) error {
+	if i == nil || i.host == nil {
+		return &Error{Kind: ErrSession, Op: "insert terminal command", Message: "host terminal bridge is unavailable"}
+	}
+	raw, err := i.host.Call(ctx, pluginapi.HostMethodSessionTerminalInsert, pluginapi.SessionTerminalInsertRequest{
+		SessionKey: strings.TrimSpace(sessionKey), Text: text,
+	})
+	if err != nil {
+		return classifyHostCallError(err, "insert terminal command")
+	}
+	var result pluginapi.SessionTerminalInsertResult
+	if err := json.Unmarshal(raw, &result); err != nil || !result.Inserted {
+		return &Error{Kind: ErrUnreachable, Op: "insert terminal command", Message: "invalid terminal response from mterm host"}
+	}
+	return nil
+}
+
 func NewHostRemoteSource(host *pluginapi.HostClient, sessionKey string) *HostRemoteSource {
 	return &HostRemoteSource{host: host, sessionKey: sessionKey}
 }
@@ -53,6 +80,22 @@ func (s *HostRemoteSource) List(ctx context.Context, contextName, namespace, kin
 	}
 	if len(result.Object) == 0 {
 		return nil, &Error{Kind: ErrUnreachable, Op: "list resources", Message: "remote kubectl returned no resource data"}
+	}
+	return append(json.RawMessage(nil), result.Object...), nil
+}
+
+func (s *HostRemoteSource) ListPods(ctx context.Context, contextName, namespace, labelSelector, fieldSelector string) (json.RawMessage, error) {
+	req := pluginapi.SessionKubectlRequest{
+		Operation: pluginapi.KubectlOperationList, Resource: KindPods, Context: contextName,
+		Namespace:     normalizeRemoteNamespace(KindPods, namespace),
+		LabelSelector: labelSelector, FieldSelector: fieldSelector,
+	}
+	result, err := s.call(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Object) == 0 {
+		return nil, &Error{Kind: ErrUnreachable, Op: "list related pods", Message: "remote kubectl returned no pod data"}
 	}
 	return append(json.RawMessage(nil), result.Object...), nil
 }
@@ -140,6 +183,10 @@ func classifyHostCallError(err error, operation string) error {
 			return &Error{Kind: context.DeadlineExceeded, Op: operation, Message: message}
 		case pluginapi.HostErrorReasonKubectlFailed:
 			return &Error{Kind: nil, Op: operation, Message: message}
+		case pluginapi.HostErrorReasonTerminalUnavailable, pluginapi.HostErrorReasonTerminalBusy:
+			return &Error{Kind: ErrUnreachable, Op: operation, Message: message}
+		case pluginapi.HostErrorReasonInvalidText:
+			return &Error{Kind: ErrUnsupported, Op: operation, Message: message}
 		}
 		if hostErr.Code == -32800 {
 			return context.Canceled

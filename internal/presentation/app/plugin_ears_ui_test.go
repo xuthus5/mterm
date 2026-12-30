@@ -74,11 +74,12 @@ func TestOfficialPluginManifestsBindCurrentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		path string
-		want []string
+		path    string
+		version string
+		want    []string
 	}{
-		{path: filepath.Join("plugins", "k8s", "manifest.json"), want: []string{plugin.PermissionFilesSelectedRead, plugin.PermissionNetwork, plugin.PermissionSessionContext, plugin.PermissionSessionK8sRead}},
-		{path: filepath.Join("plugins", "system-monitor", "manifest.json"), want: []string{plugin.PermissionSessionContext, plugin.PermissionSessionSystemRead, plugin.PermissionSystemRead}},
+		{path: filepath.Join("plugins", "k8s", "manifest.json"), version: "0.3.0", want: []string{plugin.PermissionFilesSelectedRead, plugin.PermissionNetwork, plugin.PermissionSessionContext, plugin.PermissionSessionK8sRead, plugin.PermissionSessionTerminalInsert}},
+		{path: filepath.Join("plugins", "system-monitor", "manifest.json"), version: "0.2.0", want: []string{plugin.PermissionSessionContext, plugin.PermissionSessionSystemRead, plugin.PermissionSystemRead}},
 	}
 	for _, tc := range cases {
 		raw, err := os.ReadFile(filepath.Join(root, tc.path))
@@ -95,7 +96,7 @@ func TestOfficialPluginManifestsBindCurrentSession(t *testing.T) {
 		if len(manifest.Entries) != 1 || manifest.Entries[0].Scope != plugin.ScopeSession {
 			t.Fatalf("%s entries = %+v", tc.path, manifest.Entries)
 		}
-		if manifest.Version != "0.2.0" || manifest.Runtime.Activation != plugin.ActivationLazy {
+		if manifest.Version != tc.version || manifest.Runtime.Activation != plugin.ActivationLazy {
 			t.Fatalf("%s version/activation = %s/%s", tc.path, manifest.Version, manifest.Runtime.Activation)
 		}
 		permissions, err := plugin.NormalizePermissions(manifest.Permissions)

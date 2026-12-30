@@ -20,12 +20,13 @@ import (
 // Every mutating operation therefore passes through the same policy, approval,
 // and audit path as an MCP tool call, with plugin provenance recorded.
 type HostBridge struct {
-	ai          *application.AIService
-	sessionRead application.SessionReadPort
+	ai             *application.AIService
+	sessionRead    application.SessionReadPort
+	terminalInsert application.SessionTerminalPort
 }
 
-func NewHostBridge(ai *application.AIService, sessionRead application.SessionReadPort) *HostBridge {
-	return &HostBridge{ai: ai, sessionRead: sessionRead}
+func NewHostBridge(ai *application.AIService, sessionRead application.SessionReadPort, terminalInsert application.SessionTerminalPort) *HostBridge {
+	return &HostBridge{ai: ai, sessionRead: sessionRead, terminalInsert: terminalInsert}
 }
 
 type hostOperationSpec struct {
@@ -43,6 +44,7 @@ var hostOperationSpecs = map[string]hostOperationSpec{
 	"tunnels.stop":            {ai.ToolStopTunnel, plugin.PermissionTunnelsManage},
 	"session.system.snapshot": {"", plugin.PermissionSessionSystemRead},
 	"session.kubectl":         {"", plugin.PermissionSessionK8sRead},
+	"session.terminal.insert": {"", plugin.PermissionSessionTerminalInsert},
 }
 
 func (b *HostBridge) Invoke(ctx context.Context, caller application.PluginHostCaller, operation string, params json.RawMessage) (any, error) {
@@ -67,6 +69,11 @@ func (b *HostBridge) Invoke(ctx context.Context, caller application.PluginHostCa
 			return nil, permissionDenied(plugin.PermissionSessionContext)
 		}
 		return b.sessionKubectl(ctx, params)
+	case "session.terminal.insert":
+		if !containsString(caller.GrantedPermissions, plugin.PermissionSessionContext) {
+			return nil, permissionDenied(plugin.PermissionSessionContext)
+		}
+		return b.sessionTerminalInsert(ctx, params)
 	}
 	if b.ai == nil {
 		return nil, hostFailure(hostErrUnavailable, "核心操作服务不可用")
@@ -104,6 +111,15 @@ type hostSessionKubectlParams struct {
 	Container         string `json:"container,omitempty"`
 	RelatedObjectKind string `json:"relatedObjectKind,omitempty"`
 	RelatedObjectName string `json:"relatedObjectName,omitempty"`
+	LabelSelector     string `json:"labelSelector,omitempty"`
+	FieldSelector     string `json:"fieldSelector,omitempty"`
+}
+
+type hostSessionTerminalInsertParams struct {
+	HostID  string `json:"host_id,omitempty"`
+	PaneKey string `json:"pane_key"`
+	Remote  bool   `json:"remote,omitempty"`
+	Text    string `json:"text"`
 }
 
 func (b *HostBridge) sessionSystemSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -138,6 +154,52 @@ func (b *HostBridge) sessionKubectl(ctx context.Context, raw json.RawMessage) (a
 		return nil, hostErrorFromSessionRead(err)
 	}
 	return result, nil
+}
+
+func (b *HostBridge) sessionTerminalInsert(ctx context.Context, raw json.RawMessage) (any, error) {
+	if b == nil || b.terminalInsert == nil {
+		return nil, hostFailure(hostErrUnavailable, "terminal insertion service is unavailable")
+	}
+	var params hostSessionTerminalInsertParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.PaneKey) == "" {
+		return nil, hostFailure(hostErrInvalidParams, "terminal insertion target is invalid")
+	}
+	if params.Remote && strings.TrimSpace(params.HostID) == "" {
+		return nil, hostFailure(hostErrInvalidParams, "terminal insertion host is invalid")
+	}
+	if err := b.terminalInsert.Insert(ctx, params.HostID, params.PaneKey, params.Remote, params.Text); err != nil {
+		return nil, hostErrorFromTerminalInsert(err)
+	}
+	return pluginapi.SessionTerminalInsertResult{Inserted: true, Length: len(params.Text)}, nil
+}
+
+func hostErrorFromTerminalInsert(err error) error {
+	if err == nil {
+		return nil
+	}
+	var terminalErr *application.SessionTerminalError
+	if errors.As(err, &terminalErr) {
+		message := security.Redact(boundedText(terminalErr.Message, 512))
+		switch terminalErr.Reason {
+		case application.SessionTerminalReasonUnavailable:
+			return hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonTerminalUnavailable, message)
+		case application.SessionTerminalReasonBusy:
+			return hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonTerminalBusy, message)
+		case application.SessionTerminalReasonSessionMismatch:
+			return hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionMismatch, message)
+		case application.SessionTerminalReasonSessionDisconnected:
+			return hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionDisconnected, message)
+		case application.SessionTerminalReasonInvalidText:
+			return hostFailureReason(hostErrInvalid, pluginapi.HostErrorReasonInvalidText, message)
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return hostFailure(hostErrCancelled, "terminal insertion cancelled")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return hostFailure(hostErrUnavailable, "terminal insertion timed out")
+	}
+	return hostFailure(hostErrInternal, security.Redact(boundedText(err.Error(), 512)))
 }
 
 func hostErrorFromSessionRead(err error) error {

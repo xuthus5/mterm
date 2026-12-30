@@ -311,11 +311,11 @@ func (a *app) openSFTPForPane(key string) {
 }
 
 func (a *app) openFilesDock(key string) {
-	a.pluginPauseDock(key)
 	if a.services == nil || a.connections() == nil || !a.connections().HasTransport(key) {
 		ui.Current().Toast(uiT179)
 		return
 	}
+	a.pluginPauseDock(key)
 	p := a.ensureFilePanel(key)
 	if p.fs == nil {
 		packet := a.settings().Transfer.SFTPPacketKiB * 1024
@@ -338,23 +338,13 @@ func (a *app) openFilesDock(key string) {
 	if !(p.follow && a.followFilePanelTerminalDirectory(p)) {
 		a.refreshFilePanel(p)
 	}
-	a.sessionDockMode[key] = "files"
+	a.pushDockMode(key, dockModeFiles)
 	a.touchFilePanelLayout()
 }
 
 func (a *app) hideFilePanel(key string) {
-	if p := a.filePanels[key]; p != nil {
-		p.open = false
-	}
-	if a.aiDockOpen[key] && a.aiAssistantEnabled() {
-		a.sessionDockMode[key] = "ai"
-	} else if a.tunnelDockOpen[key] {
-		a.sessionDockMode[key] = "tunnel"
-	} else if a.historyDockOpen[key] {
-		a.sessionDockMode[key] = "history"
-	} else {
-		delete(a.sessionDockMode, key)
-	}
+	a.removeDockMode(key, dockModeFiles)
+	a.syncPluginDockActivity()
 	a.touchFilePanelLayout()
 }
 
@@ -393,14 +383,8 @@ func (a *app) closeFilePanel(key string) {
 		p.fs = nil
 	}
 	delete(a.filePanels, key)
-	delete(a.tunnelDockOpen, key)
-	if a.aiDockOpen[key] && a.aiAssistantEnabled() {
-		a.sessionDockMode[key] = "ai"
-	} else if a.historyDockOpen[key] {
-		a.sessionDockMode[key] = "history"
-	} else {
-		delete(a.sessionDockMode, key)
-	}
+	a.removeDockMode(key, dockModeFiles)
+	a.syncPluginDockActivity()
 	a.touchFilePanelLayout()
 	a.scheduleFileTransfers()
 }
@@ -428,6 +412,9 @@ func (a *app) closeAllFilePanels() {
 	}
 	for key := range a.sessionDockMode {
 		delete(a.sessionDockMode, key)
+	}
+	for key := range a.dockStack {
+		delete(a.dockStack, key)
 	}
 	for key := range a.tunnelDockOpen {
 		delete(a.tunnelDockOpen, key)
@@ -2296,7 +2283,6 @@ func (a *app) filePanelHeader(panel *filePanel) {
 		if panel.view == "files" {
 			a.smallIconButton(iconRefresh, uiT094, func() { a.refreshFilePanel(panel) })
 		}
-		a.smallIconButton(iconX, uiT067, a.closeFilePanelCurrent)
 	})
 }
 

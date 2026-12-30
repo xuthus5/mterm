@@ -82,7 +82,8 @@ func (m *Manager) checkUpdateLocked(ctx context.Context, id string) (application
 				status.Candidate = sanitizeUpdateCandidate(candidate)
 				status.AddedPermissions = append([]string(nil), prepared.AddedPermissions...)
 				status.AddedBackground = prepared.AddedBackground
-				status.RequiresPermissionConfirmation = len(prepared.AddedPermissions) > 0 || prepared.AddedBackground
+				status.Mismatches = append([]application.PluginInstallMismatch(nil), prepared.Mismatches...)
+				status.RequiresPermissionConfirmation = len(prepared.AddedPermissions) > 0 || prepared.AddedBackground || len(prepared.Mismatches) > 0
 				err = nil
 			}
 		} else {
@@ -107,10 +108,12 @@ func (m *Manager) checkUpdateLocked(ctx context.Context, id string) (application
 			latest.AvailableCandidate = nil
 			latest.AvailableAddedPermissions = nil
 			latest.AvailableAddedBackground = false
+			latest.AvailableMismatches = nil
 			if status.Candidate != nil {
 				latest.AvailableCandidate = sanitizeUpdateCandidate(*status.Candidate)
 				latest.AvailableAddedPermissions = append([]string(nil), status.AddedPermissions...)
 				latest.AvailableAddedBackground = status.AddedBackground
+				latest.AvailableMismatches = append([]application.PluginInstallMismatch(nil), status.Mismatches...)
 			}
 		} else {
 			latest.AvailableError = status.Error
@@ -273,7 +276,7 @@ func (m *Manager) prepareUpdate(ctx context.Context, item plugin.Installation, p
 		cleanup()
 		return preparedUpdate{}, err
 	}
-	parsed, err := ReadPackage(path, m.config.Target, item.PinnedPublisherKey)
+	parsed, keyMismatch, err := readPackageLenient(path, m.config.Target, item.PinnedPublisherKey)
 	if err != nil {
 		cleanup()
 		return preparedUpdate{}, err
@@ -310,9 +313,17 @@ func (m *Manager) prepareUpdate(ctx context.Context, item plugin.Installation, p
 	added := plugin.PermissionAdded(item.Permissions, permissions)
 	addedBackground := item.Manifest.Runtime.Activation != plugin.ActivationBackground &&
 		parsed.Preview.Runtime.Activation == plugin.ActivationBackground
+	var mismatches []application.PluginInstallMismatch
+	if keyMismatch != nil {
+		mismatches = append(mismatches, publisherMismatch(
+			item.PinnedPublisherKey, keyMismatch.Actual,
+			"更新包发布者公钥与已固定信任根不一致，缺少固定公钥的轮换签名",
+		))
+	}
 	return preparedUpdate{
 		Path: path, BaseVersion: item.ActiveVersion, Candidate: candidate, Manifest: parsed.Preview,
-		AddedPermissions: added, AddedBackground: addedBackground, Size: candidate.Size, CreatedAt: m.now(),
+		AddedPermissions: added, AddedBackground: addedBackground, Mismatches: mismatches,
+		Size: candidate.Size, CreatedAt: m.now(),
 	}, nil
 }
 
@@ -427,7 +438,8 @@ func (m *Manager) CheckAllUpdates(ctx context.Context) ([]application.PluginUpda
 	return statuses, errors.Join(errs...)
 }
 
-func (m *Manager) InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool) (plugin.Installation, error) {
+func (m *Manager) InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool, forceMismatch ...bool) (plugin.Installation, error) {
+	force := forceMismatchRequest(forceMismatch)
 	ctx, done, ok := m.beginOperation(ctx)
 	if !ok {
 		return plugin.Installation{}, errors.New("插件管理器已关闭")
@@ -465,10 +477,13 @@ func (m *Manager) InstallUpdate(ctx context.Context, id string, allowPermissionC
 	if prepared.BaseVersion != item.ActiveVersion {
 		return plugin.Installation{}, errors.New("插件版本已变化，请重新检查更新")
 	}
-	if (len(prepared.AddedPermissions) > 0 || prepared.AddedBackground) && !allowPermissionChanges {
+	needPermissionConsent := (len(prepared.AddedPermissions) > 0 || prepared.AddedBackground) && !allowPermissionChanges
+	needMismatchConsent := len(prepared.Mismatches) > 0 && !force
+	if needPermissionConsent || needMismatchConsent {
 		return plugin.Installation{}, &application.PluginUpdateConsentRequired{
 			PluginID: id, Version: prepared.Candidate.Version,
 			AddedPermissions: append([]string(nil), prepared.AddedPermissions...), AddedBackground: prepared.AddedBackground,
+			Mismatches: append([]application.PluginInstallMismatch(nil), prepared.Mismatches...),
 		}
 	}
 	m.lifecycleMu.Lock()
@@ -486,6 +501,7 @@ func (m *Manager) InstallUpdate(ctx context.Context, id string, allowPermissionC
 		Source: current.Source, AllowPermissionChanges: allowPermissionChanges,
 		ConfirmedPublisher: true, ConfirmedPermissions: allowPermissionChanges,
 		ExpectedSHA256: prepared.Candidate.SHA256, ExpectedSize: prepared.Candidate.Size,
+		ForceMismatch: force,
 	}
 	installed, err := m.installUnlocked(ctx, req, &current)
 	if err != nil {
@@ -494,7 +510,8 @@ func (m *Manager) InstallUpdate(ctx context.Context, id string, allowPermissionC
 			Candidate: sanitizeUpdateCandidate(prepared.Candidate), LastCheckedAt: m.now(),
 			AddedPermissions:               append([]string(nil), prepared.AddedPermissions...),
 			AddedBackground:                prepared.AddedBackground,
-			RequiresPermissionConfirmation: len(prepared.AddedPermissions) > 0 || prepared.AddedBackground,
+			Mismatches:                     append([]application.PluginInstallMismatch(nil), prepared.Mismatches...),
+			RequiresPermissionConfirmation: len(prepared.AddedPermissions) > 0 || prepared.AddedBackground || len(prepared.Mismatches) > 0,
 			Error:                          boundedText(err.Error(), 512),
 		}
 		m.setUpdateStatus(status)
@@ -538,6 +555,7 @@ func (m *Manager) SkipUpdate(ctx context.Context, id, version string) error {
 		item.AvailableCandidate = nil
 		item.AvailableAddedPermissions = nil
 		item.AvailableAddedBackground = false
+		item.AvailableMismatches = nil
 	}
 	item.UpdatedAt = m.now()
 	if err := m.repo.PutPluginInstallation(item); err != nil {
@@ -555,6 +573,8 @@ func (m *Manager) SkipUpdate(ctx context.Context, id, version string) error {
 	status.Skipped = true
 	status.RequiresPermissionConfirmation = false
 	status.AddedPermissions = nil
+	status.AddedBackground = false
+	status.Mismatches = nil
 	status.Error = ""
 	m.updates[id] = status
 	m.mu.Unlock()
@@ -595,7 +615,8 @@ func (m *Manager) UpdateStatuses() []application.PluginUpdateStatus {
 			status.Candidate = sanitizeUpdateCandidate(*item.AvailableCandidate)
 			status.AddedPermissions = append([]string(nil), item.AvailableAddedPermissions...)
 			status.AddedBackground = item.AvailableAddedBackground
-			status.RequiresPermissionConfirmation = len(status.AddedPermissions) > 0 || status.AddedBackground
+			status.Mismatches = append([]application.PluginInstallMismatch(nil), item.AvailableMismatches...)
+			status.RequiresPermissionConfirmation = len(status.AddedPermissions) > 0 || status.AddedBackground || len(status.Mismatches) > 0
 		}
 		out = append(out, status)
 	}
@@ -801,7 +822,7 @@ func (m *Manager) runScheduled(ctx context.Context, retriesOnly bool) {
 			}
 			m.resetUpdateBackoff(item.ID)
 			global := m.GlobalUpdateSettings()
-			if global.AutomaticInstall && item.AutomaticInstall && status.Candidate != nil && !status.RequiresPermissionConfirmation {
+			if global.AutomaticInstall && item.AutomaticInstall && status.Candidate != nil && !status.RequiresPermissionConfirmation && len(status.Mismatches) == 0 {
 				if _, installErr := m.InstallUpdate(ctx, item.ID, false); installErr != nil {
 					m.recordScheduledFailure(item.ID)
 					status.Error = boundedText(installErr.Error(), 512)

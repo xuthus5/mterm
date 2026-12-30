@@ -41,23 +41,24 @@ const (
 )
 
 const (
-	PermissionHostsRead         = "hosts:read"
-	PermissionSessionContext    = "session:context"
-	PermissionSessionSystemRead = "session:system-read"
-	PermissionSessionK8sRead    = "session:k8s-read"
-	PermissionSSHExecute        = "ssh:execute"
-	PermissionSFTPRead          = "sftp:read"
-	PermissionSFTPWrite         = "sftp:write"
-	PermissionTunnelsManage     = "tunnels:manage"
-	PermissionStorageSelf       = "storage:self"
-	PermissionSecretsSelf       = "secrets:self"
-	PermissionNotifications     = "notifications"
-	PermissionClipboardWrite    = "clipboard:write"
-	PermissionLinksOpen         = "links:open"
-	PermissionFilesSelectedRead = "files:selected-read"
-	PermissionSystemRead        = "system:read"
-	PermissionNetwork           = "network"
-	PermissionExternalAction    = "external-action:request"
+	PermissionHostsRead             = "hosts:read"
+	PermissionSessionContext        = "session:context"
+	PermissionSessionSystemRead     = "session:system-read"
+	PermissionSessionK8sRead        = "session:k8s-read"
+	PermissionSessionTerminalInsert = "session:terminal-insert"
+	PermissionSSHExecute            = "ssh:execute"
+	PermissionSFTPRead              = "sftp:read"
+	PermissionSFTPWrite             = "sftp:write"
+	PermissionTunnelsManage         = "tunnels:manage"
+	PermissionStorageSelf           = "storage:self"
+	PermissionSecretsSelf           = "secrets:self"
+	PermissionNotifications         = "notifications"
+	PermissionClipboardWrite        = "clipboard:write"
+	PermissionLinksOpen             = "links:open"
+	PermissionFilesSelectedRead     = "files:selected-read"
+	PermissionSystemRead            = "system:read"
+	PermissionNetwork               = "network"
+	PermissionExternalAction        = "external-action:request"
 )
 
 const (
@@ -81,6 +82,7 @@ var permissionCatalog = []PermissionInfo{
 	{PermissionSessionContext, "读取当前会话上下文", "读取插件入口显式传入的当前会话标题、主机名称和连接状态；不读取终端缓冲区。", PermissionRiskLow, true},
 	{PermissionSessionSystemRead, "读取当前远端会话系统指标", "仅访问当前已连接 SSH 会话绑定的远端主机，由主程序使用固定只读探针采集 CPU、内存、磁盘、网络与进程摘要；不执行插件提供的命令。", PermissionRiskElevated, true},
 	{PermissionSessionK8sRead, "读取当前远端会话 Kubernetes 资源", "仅访问当前已连接 SSH 会话绑定的远端主机，由主程序按固定只读白名单调用远端 kubectl 查询资源、详情和有限日志；不访问 Secret，不执行任意命令或写操作。", PermissionRiskElevated, true},
+	{PermissionSessionTerminalInsert, "向当前会话终端填入建议命令", "仅在用户点击插件按钮时，将不含换行和控制字符的建议命令文本填入当前插件会话绑定的终端；不会自动回车、不会自动执行命令，也不会读取终端内容。", PermissionRiskElevated, true},
 	{PermissionSSHExecute, "执行远端命令", "通过主程序策略、审批和审计执行远端命令。", PermissionRiskHigh, true},
 	{PermissionSFTPRead, "读取远端文件", "通过主程序 SFTP 服务和审计读取远端路径。", PermissionRiskElevated, true},
 	{PermissionSFTPWrite, "写入远端文件", "通过主程序策略、审批和审计写入或删除远端文件。", PermissionRiskHigh, true},
@@ -227,46 +229,64 @@ func (t TrustLevel) Official() bool {
 	return t == TrustOfficial || t == TrustOfficialMarket
 }
 
+const (
+	InstallMismatchPublisherKey = "publisher-key"
+	InstallMismatchSource       = "source"
+)
+
+// InstallMismatch describes a non-fatal trust-anchor inconsistency that can
+// only be overridden by an explicit user confirmation. Package self-integrity
+// failures (digest, manifest or primary signature) are never represented here.
+type InstallMismatch struct {
+	Kind                string `json:"kind"`
+	Message             string `json:"message"`
+	Expected            string `json:"expected,omitempty"`
+	Actual              string `json:"actual,omitempty"`
+	ExpectedFingerprint string `json:"expectedFingerprint,omitempty"`
+	ActualFingerprint   string `json:"actualFingerprint,omitempty"`
+}
+
 type Installation struct {
-	ID                        string           `json:"id"`
-	Name                      string           `json:"name"`
-	Version                   string           `json:"version"`
-	ActiveVersion             string           `json:"activeVersion"`
-	PreviousVersion           string           `json:"previousVersion,omitempty"`
-	RolledBackVersion         string           `json:"rolledBackVersion,omitempty"`
-	PreviousPublisherKey      string           `json:"previousPublisherKey,omitempty"`
-	PreviousFingerprint       string           `json:"previousFingerprint,omitempty"`
-	PreviousDigest            string           `json:"previousDigest,omitempty"`
-	PreviousContent           string           `json:"previousContentDigest,omitempty"`
-	PreviousBinary            string           `json:"previousBinaryDigest,omitempty"`
-	PreviousSize              int64            `json:"previousPackageSize,omitempty"`
-	Enabled                   bool             `json:"enabled"`
-	PinnedPublisherKey        string           `json:"pinnedPublisherKey"`
-	PublisherFingerprint      string           `json:"publisherFingerprint"`
-	Trust                     TrustLevel       `json:"trust"`
-	Permissions               []string         `json:"permissions,omitempty"`
-	GrantedPermissions        []string         `json:"grantedPermissions,omitempty"`
-	Source                    string           `json:"source"`
-	Channel                   string           `json:"channel,omitempty"`
-	AutomaticChecks           bool             `json:"automaticChecks"`
-	AutomaticInstall          bool             `json:"automaticInstall"`
-	Bundled                   bool             `json:"bundled,omitempty"`
-	HiddenBundled             bool             `json:"hiddenBundled,omitempty"`
-	InstalledAt               time.Time        `json:"installedAt"`
-	UpdatedAt                 time.Time        `json:"updatedAt"`
-	LastCheckedAt             time.Time        `json:"lastCheckedAt,omitempty"`
-	LastError                 string           `json:"lastError,omitempty"`
-	SkippedVersion            string           `json:"skippedVersion,omitempty"`
-	AvailableVersion          string           `json:"availableVersion,omitempty"`
-	AvailableError            string           `json:"availableError,omitempty"`
-	AvailableCandidate        *UpdateCandidate `json:"availableCandidate,omitempty"`
-	AvailableAddedPermissions []string         `json:"availableAddedPermissions,omitempty"`
-	AvailableAddedBackground  bool             `json:"availableAddedBackground,omitempty"`
-	InstalledDigest           string           `json:"installedDigest,omitempty"`
-	PackageSize               int64            `json:"packageSize,omitempty"`
-	ContentDigest             string           `json:"contentDigest,omitempty"`
-	BinaryDigest              string           `json:"binaryDigest,omitempty"`
-	Manifest                  Manifest         `json:"manifest"`
+	ID                        string            `json:"id"`
+	Name                      string            `json:"name"`
+	Version                   string            `json:"version"`
+	ActiveVersion             string            `json:"activeVersion"`
+	PreviousVersion           string            `json:"previousVersion,omitempty"`
+	RolledBackVersion         string            `json:"rolledBackVersion,omitempty"`
+	PreviousPublisherKey      string            `json:"previousPublisherKey,omitempty"`
+	PreviousFingerprint       string            `json:"previousFingerprint,omitempty"`
+	PreviousDigest            string            `json:"previousDigest,omitempty"`
+	PreviousContent           string            `json:"previousContentDigest,omitempty"`
+	PreviousBinary            string            `json:"previousBinaryDigest,omitempty"`
+	PreviousSize              int64             `json:"previousPackageSize,omitempty"`
+	Enabled                   bool              `json:"enabled"`
+	PinnedPublisherKey        string            `json:"pinnedPublisherKey"`
+	PublisherFingerprint      string            `json:"publisherFingerprint"`
+	Trust                     TrustLevel        `json:"trust"`
+	Permissions               []string          `json:"permissions,omitempty"`
+	GrantedPermissions        []string          `json:"grantedPermissions,omitempty"`
+	Source                    string            `json:"source"`
+	Channel                   string            `json:"channel,omitempty"`
+	AutomaticChecks           bool              `json:"automaticChecks"`
+	AutomaticInstall          bool              `json:"automaticInstall"`
+	Bundled                   bool              `json:"bundled,omitempty"`
+	HiddenBundled             bool              `json:"hiddenBundled,omitempty"`
+	InstalledAt               time.Time         `json:"installedAt"`
+	UpdatedAt                 time.Time         `json:"updatedAt"`
+	LastCheckedAt             time.Time         `json:"lastCheckedAt,omitempty"`
+	LastError                 string            `json:"lastError,omitempty"`
+	SkippedVersion            string            `json:"skippedVersion,omitempty"`
+	AvailableVersion          string            `json:"availableVersion,omitempty"`
+	AvailableError            string            `json:"availableError,omitempty"`
+	AvailableCandidate        *UpdateCandidate  `json:"availableCandidate,omitempty"`
+	AvailableAddedPermissions []string          `json:"availableAddedPermissions,omitempty"`
+	AvailableAddedBackground  bool              `json:"availableAddedBackground,omitempty"`
+	AvailableMismatches       []InstallMismatch `json:"availableMismatches,omitempty"`
+	InstalledDigest           string            `json:"installedDigest,omitempty"`
+	PackageSize               int64             `json:"packageSize,omitempty"`
+	ContentDigest             string            `json:"contentDigest,omitempty"`
+	BinaryDigest              string            `json:"binaryDigest,omitempty"`
+	Manifest                  Manifest          `json:"manifest"`
 }
 
 func (i Installation) UpdateSpec() UpdateSpec { return i.Manifest.Update }

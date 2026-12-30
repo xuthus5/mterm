@@ -208,15 +208,19 @@ func TestPluginDockOpenSwitchAndFallback(t *testing.T) {
 	if a.sessionDockMode["h1"] != "plugin:"+status.Installation.ID {
 		t.Fatalf("plugin dock did not reopen: %q", a.sessionDockMode["h1"])
 	}
-	// Disable the plugin through the manager change notification; the dock
-	// falls back to an available built-in tool and the icon disappears.
+	// Disable the plugin through the manager change notification; only the
+	// plugin mode is removed from the open stack, revealing the previously
+	// opened history panel instead of implicitly opening AI.
 	manager.Statuses[0].Installation.Enabled = false
 	manager.Statuses[0].State = application.PluginStateDisabled
 	manager.Statuses[0].Healthy = false
 	manager.NotifyChange()
 	waitForApp(t, h, func() bool { return a.sessionDockMode["h1"] != "plugin:"+status.Installation.ID })
-	if a.sessionDockMode["h1"] != "ai" {
-		t.Fatalf("fallback dock mode = %q, want ai", a.sessionDockMode["h1"])
+	if a.sessionDockMode["h1"] != "history" {
+		t.Fatalf("fallback dock mode = %q, want history", a.sessionDockMode["h1"])
+	}
+	if a.aiDockOpen["h1"] || a.activeDockMode("h1") == "ai" {
+		t.Fatal("disabling a plugin implicitly opened the AI assistant")
 	}
 }
 

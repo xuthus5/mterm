@@ -296,7 +296,7 @@ func TestK8sPodLogExplicitBoundsAndRedaction(t *testing.T) {
 		return true, &runtime.Unknown{Raw: []byte(strings.Join(lines, "\n"))}, nil
 	})
 	cluster := NewWithClient(client, []string{"prod"}, "prod", nil)
-	logs, err := cluster.PodLogs(context.Background(), "default", "web-1")
+	logs, err := cluster.PodLogs(context.Background(), "default", "web-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

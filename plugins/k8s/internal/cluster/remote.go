@@ -20,6 +20,7 @@ import (
 type RemoteSource interface {
 	Contexts(ctx context.Context) (contexts []string, current string, err error)
 	List(ctx context.Context, contextName, namespace, kind string) (json.RawMessage, error)
+	ListPods(ctx context.Context, contextName, namespace, labelSelector, fieldSelector string) (json.RawMessage, error)
 	Get(ctx context.Context, contextName, namespace, kind, name string) (json.RawMessage, error)
 	PodLogs(ctx context.Context, contextName, namespace, name, container string) (string, error)
 	RelatedEvents(ctx context.Context, contextName, namespace, objectKind, objectName string) (json.RawMessage, error)
@@ -393,6 +394,59 @@ func (m *RemoteManager) ViewData(ctx context.Context, kind string) (ViewData, er
 	return data, nil
 }
 
+// LoadRelatedPods lists Pods matching a validated relation selector through
+// the remote kubectl whitelist.
+func (m *RemoteManager) LoadRelatedPods(ctx context.Context, namespace, labelSelector, fieldSelector string) ([]ResourceItem, bool, error) {
+	if err := ValidatePodSelectors(labelSelector, fieldSelector); err != nil {
+		return nil, false, &Error{Kind: ErrUnsupported, Op: "list related pods", Message: err.Error()}
+	}
+	reqCtx, gen, ok := m.beginRequest(ctx)
+	if !ok {
+		return nil, false, context.Canceled
+	}
+	defer m.finishRequest(gen)
+	if err := m.ensureContexts(reqCtx, false); err != nil {
+		return nil, false, err
+	}
+	m.mu.Lock()
+	contextName := m.cfg.Context
+	queryNamespace := m.queryNamespaceLocked()
+	m.mu.Unlock()
+	allNamespacesNodeQuery := namespace == NamespaceAll && strings.Contains(fieldSelector, "spec.nodeName=")
+	if (namespace == "" || namespace == NamespaceAll) && !allNamespacesNodeQuery {
+		namespace = queryNamespace
+		if namespace == "" {
+			return nil, false, &Error{Kind: ErrUnsupported, Op: "list related pods", Message: "select a namespace before listing related pods"}
+		}
+	}
+	if namespace == NamespaceAll {
+		namespace = ""
+	}
+	source := m.source
+	if source == nil {
+		return nil, false, &Error{Kind: ErrSession, Op: "list related pods", Message: "remote Kubernetes source is unavailable"}
+	}
+	raw, err := source.ListPods(reqCtx, contextName, namespace, labelSelector, fieldSelector)
+	if err != nil {
+		if !m.isCurrent(gen) {
+			return nil, false, context.Canceled
+		}
+		return nil, false, err
+	}
+	if !m.isCurrent(gen) {
+		return nil, false, context.Canceled
+	}
+	items, truncated, err := summarizeRemoteItems(KindPods, raw, time.Now())
+	if err != nil {
+		return nil, false, err
+	}
+	if len(items) > 200 {
+		items = items[:200]
+		truncated = true
+	}
+	return items, truncated, nil
+}
+
 func (m *RemoteManager) Detail(ctx context.Context, kind, namespace, name string) (ResourceDetail, error) {
 	if !ValidResourceKind(kind) {
 		return ResourceDetail{}, &Error{Kind: ErrUnsupported, Op: "get resource", Message: "resource type is not supported"}
@@ -435,7 +489,7 @@ func (m *RemoteManager) Detail(ctx context.Context, kind, namespace, name string
 	return detail, nil
 }
 
-func (m *RemoteManager) PodLogs(ctx context.Context, namespace, name string) (string, error) {
+func (m *RemoteManager) PodLogs(ctx context.Context, namespace, name, container string) (string, error) {
 	reqCtx, gen, ok := m.beginRequest(ctx)
 	if !ok {
 		return "", context.Canceled
@@ -462,14 +516,11 @@ func (m *RemoteManager) PodLogs(ctx context.Context, namespace, name string) (st
 	if err := json.Unmarshal(raw, &pod); err != nil {
 		return "", &Error{Kind: ErrUnreachable, Op: "read pod logs", Namespace: namespace, Name: name, Message: "invalid pod response from remote kubectl"}
 	}
-	container := ""
-	for _, item := range pod.Spec.Containers {
-		if item.Name != "" {
-			container = item.Name
-			break
-		}
+	selected, ok := selectPodContainer(&pod, cleanSingleLine(container, 128))
+	if !ok {
+		return "", &Error{Kind: ErrNotFound, Op: "read pod logs", Namespace: namespace, Name: name, Message: "container not found in pod"}
 	}
-	logs, err := m.source.PodLogs(reqCtx, contextName, namespace, name, container)
+	logs, err := m.source.PodLogs(reqCtx, contextName, namespace, name, selected)
 	if err != nil {
 		return "", err
 	}
@@ -511,6 +562,7 @@ func (s remoteEventSource) eventsForObject(ctx context.Context, kind, namespace,
 
 func (m *RemoteManager) overview(ctx context.Context, contextName, namespace string, namespaces []string, nsErr *ErrorInfo) OverviewData {
 	out := OverviewData{}
+	now := time.Now()
 	warn := func(err error) {
 		if err != nil {
 			out.Warnings = append(out.Warnings, ErrorInfoFrom(err))
@@ -521,6 +573,8 @@ func (m *RemoteManager) overview(ctx context.Context, contextName, namespace str
 		out.Counts = append(out.Counts, OverviewCount{Label: "Namespaces", Value: "N/A"})
 	} else {
 		out.Counts = append(out.Counts, OverviewCount{Label: "Namespaces", Value: fmt.Sprintf("%d", len(namespaces))})
+		out.Stats.NamespacesKnown = true
+		out.Stats.Namespaces = len(namespaces)
 	}
 	source := m.source
 	if source == nil {
@@ -545,9 +599,14 @@ func (m *RemoteManager) overview(ctx context.Context, contextName, namespace str
 		for i := range nodes {
 			if nodeReady(&nodes[i]) {
 				ready++
+			} else {
+				out.Attention = append(out.Attention, nodeItem(&nodes[i], now))
 			}
 		}
 		out.Counts = append(out.Counts, OverviewCount{Label: "Nodes", Value: fmt.Sprintf("%d ready / %d", ready, len(nodes))})
+		out.Stats.NodesKnown = true
+		out.Stats.NodesReady = ready
+		out.Stats.NodesTotal = len(nodes)
 	}
 
 	podsRaw, err := source.List(ctx, contextName, namespace, KindPods)
@@ -559,17 +618,34 @@ func (m *RemoteManager) overview(ctx context.Context, contextName, namespace str
 		out.Counts = append(out.Counts, OverviewCount{Label: "Pods", Value: "N/A"})
 	} else {
 		running, abnormal := 0, 0
+		healthyRunning, unhealthy := 0, 0
 		for i := range pods {
+			health, _, _, _ := podHealth(&pods[i])
 			if pods[i].Status.Phase == corev1.PodRunning {
 				running++
 			} else if pods[i].Status.Phase != corev1.PodSucceeded {
 				abnormal++
+			}
+			if pods[i].Status.Phase == corev1.PodSucceeded && health.Health == HealthHealthy {
+				continue
+			}
+			if pods[i].Status.Phase == corev1.PodRunning && health.Health == HealthHealthy {
+				healthyRunning++
+			} else if health.Health != HealthHealthy {
+				unhealthy++
+			}
+			if health.Severity > 0 {
+				out.Attention = append(out.Attention, podItem(&pods[i], now))
 			}
 		}
 		out.Counts = append(out.Counts, OverviewCount{Label: "Pods", Value: fmt.Sprintf("%d running / %d total", running, len(pods))})
 		if abnormal > 0 {
 			out.Counts = append(out.Counts, OverviewCount{Label: "Pods abnormal", Value: fmt.Sprintf("%d", abnormal)})
 		}
+		out.Stats.PodsKnown = true
+		out.Stats.PodsRunning = healthyRunning
+		out.Stats.PodsAbnormal = unhealthy
+		out.Stats.PodsTotal = len(pods)
 	}
 
 	workloads := 0
@@ -596,6 +672,8 @@ func (m *RemoteManager) overview(ctx context.Context, contextName, namespace str
 	} else {
 		out.Counts = append(out.Counts, OverviewCount{Label: "Workloads", Value: "N/A"})
 	}
+	out.Stats.WorkloadsKnown = workloadOK
+	out.Stats.Workloads = workloads
 
 	if ctx.Err() != nil {
 		return out
@@ -606,15 +684,28 @@ func (m *RemoteManager) overview(ctx context.Context, contextName, namespace str
 	} else if events, decodeErr := decodeList[corev1.Event](eventsRaw); decodeErr != nil {
 		warn(&Error{Kind: ErrUnreachable, Op: "list events", Message: "invalid event list from remote kubectl"})
 	} else {
-		sort.SliceStable(events, func(i, j int) bool { return eventTime(&events[i]).After(eventTime(&events[j])) })
+		out.Stats.EventsKnown = true
+		for i := range events {
+			if strings.EqualFold(events[i].Type, "Warning") {
+				out.Stats.WarningEvents++
+			}
+		}
+		sort.SliceStable(events, func(i, j int) bool {
+			warningI := strings.EqualFold(events[i].Type, "Warning")
+			warningJ := strings.EqualFold(events[j].Type, "Warning")
+			if warningI != warningJ {
+				return warningI
+			}
+			return eventTime(&events[i]).After(eventTime(&events[j]))
+		})
 		if len(events) > 20 {
 			events = events[:20]
 		}
-		now := time.Now()
 		for i := range events {
 			out.RecentEvents = append(out.RecentEvents, eventItem(&events[i], now))
 		}
 	}
+	out.Attention = limitAttention(out.Attention)
 	return out
 }
 
@@ -701,7 +792,7 @@ func summarizeRemoteItems(kind string, raw json.RawMessage, now time.Time) ([]Re
 			return nil, false, &Error{Kind: ErrUnreachable, Op: "list services", Message: err.Error()}
 		}
 		for i := range items {
-			out = append(out, serviceItem(&items[i]))
+			out = append(out, serviceItem(&items[i], now))
 		}
 	case KindIngresses:
 		items, err := decodeList[networkingv1.Ingress](raw)
@@ -709,7 +800,7 @@ func summarizeRemoteItems(kind string, raw json.RawMessage, now time.Time) ([]Re
 			return nil, false, &Error{Kind: ErrUnreachable, Op: "list ingresses", Message: err.Error()}
 		}
 		for i := range items {
-			out = append(out, ingressItem(&items[i]))
+			out = append(out, ingressItem(&items[i], now))
 		}
 	case KindEvents:
 		items, err := decodeList[corev1.Event](raw)

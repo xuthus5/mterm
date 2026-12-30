@@ -127,13 +127,14 @@ func (a *app) openAIAssistantForPane(key string) {
 		ui.Current().Toast(uiT1034)
 		return
 	}
-	if a.aiDockOpen[key] {
+	if a.activeDockMode(key) == dockModeAI {
 		a.closeAIDock(key)
 		return
 	}
 	a.aiContextForPane(key)
+	a.pluginPauseDock(key)
 	a.aiDockOpen[key] = true
-	a.sessionDockMode[key] = "ai"
+	a.pushDockMode(key, dockModeAI)
 	a.touchFilePanelLayout()
 }
 
@@ -141,30 +142,19 @@ func (a *app) showAIAssistantDock(key string) {
 	if !a.aiAssistantEnabled() {
 		return
 	}
-	a.pluginPauseDock(key)
-	if a.aiDockOpen[key] && a.sessionDockMode[key] == "ai" {
+	if a.activeDockMode(key) == dockModeAI {
 		return
 	}
+	a.pluginPauseDock(key)
 	a.aiContextForPane(key)
 	a.aiDockOpen[key] = true
-	a.sessionDockMode[key] = "ai"
+	a.pushDockMode(key, dockModeAI)
 	a.touchFilePanelLayout()
 }
 
 func (a *app) closeAIDock(key string) {
-	delete(a.aiDockOpen, key)
-	if a.sessionDockMode[key] == "ai" {
-		switch {
-		case a.tunnelDockOpen[key]:
-			a.sessionDockMode[key] = "tunnel"
-		case a.filePanelOpenForKey(key):
-			a.sessionDockMode[key] = "files"
-		case a.historyDockOpen[key]:
-			a.sessionDockMode[key] = "history"
-		default:
-			delete(a.sessionDockMode, key)
-		}
-	}
+	a.removeDockMode(key, dockModeAI)
+	a.syncPluginDockActivity()
 	a.touchFilePanelLayout()
 }
 
@@ -172,24 +162,25 @@ func (a *app) closeAIDocks() {
 	if a == nil {
 		return
 	}
-	changed := false
+	keys := map[string]bool{}
 	for key := range a.aiDockOpen {
-		delete(a.aiDockOpen, key)
-		if a.sessionDockMode[key] == "ai" {
-			switch {
-			case a.tunnelDockOpen[key]:
-				a.sessionDockMode[key] = "tunnel"
-			case a.filePanelOpenForKey(key):
-				a.sessionDockMode[key] = "files"
-			case a.historyDockOpen[key]:
-				a.sessionDockMode[key] = "history"
-			default:
-				delete(a.sessionDockMode, key)
+		keys[key] = true
+	}
+	for key, stack := range a.dockStack {
+		for _, mode := range stack {
+			if mode == dockModeAI {
+				keys[key] = true
 			}
 		}
-		changed = true
+	}
+	changed := false
+	for key := range keys {
+		if a.removeDockMode(key, dockModeAI) {
+			changed = true
+		}
 	}
 	if changed {
+		a.syncPluginDockActivity()
 		a.touchFilePanelLayout()
 	}
 }
@@ -200,10 +191,20 @@ func (a *app) discardAIAssistantPane(key string) {
 	if a == nil || key == "" {
 		return
 	}
-	a.closeAIDock(key)
 	delete(a.aiDocks, key)
+	delete(a.aiDockOpen, key)
 	delete(a.historyDockOpen, key)
+	delete(a.tunnelDockOpen, key)
+	delete(a.dockStack, key)
 	delete(a.sessionDockMode, key)
+	if a.plugins != nil {
+		for dockKey, state := range a.plugins.docks {
+			if state != nil && state.key.sessionKey == key {
+				a.stopPluginDockRefresh(state)
+				delete(a.plugins.docks, dockKey)
+			}
+		}
+	}
 	if a.services != nil && a.services.Assistant != nil {
 		a.services.Assistant.ResetConversation(key)
 	}

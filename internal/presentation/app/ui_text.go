@@ -1206,6 +1206,8 @@ const (
 	uiT1270 = i18n.T1270
 	uiT1271 = i18n.T1271
 	uiT1272 = i18n.T1272
+	uiT1273 = i18n.T1273
+	uiT1274 = i18n.T1274
 )
 
 const (
@@ -1372,6 +1374,12 @@ const (
 	uiPluginManifestInvalid         = i18n.PluginManifestInvalid
 	uiPluginConfirmPublisher        = i18n.PluginConfirmPublisher
 	uiPluginPublisherConfirmHint    = i18n.PluginPublisherConfirmHint
+	uiPluginMismatchWarning         = i18n.PluginMismatchWarning
+	uiPluginMismatchForceCheckbox   = i18n.PluginMismatchForceCheckbox
+	uiPluginMismatchForceHint       = i18n.PluginMismatchForceHint
+	uiPluginMismatchForceRequired   = i18n.PluginMismatchForceRequired
+	uiPluginMismatchExpected        = i18n.PluginMismatchExpected
+	uiPluginMismatchActual          = i18n.PluginMismatchActual
 	uiPluginInstallBusy             = i18n.PluginInstallBusy
 	uiPluginUpdateBusy              = i18n.PluginUpdateBusy
 	uiPluginConfigBusy              = i18n.PluginConfigBusy

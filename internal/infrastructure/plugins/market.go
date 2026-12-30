@@ -291,7 +291,7 @@ func (m *Manager) InstallBundled(ctx context.Context, id string) (plugin.Install
 	return m.InstallBundledWithConsent(ctx, id, nil, true)
 }
 
-func (m *Manager) InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool) (plugin.Installation, error) {
+func (m *Manager) InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error) {
 	m.mu.RLock()
 	bundle, ok := m.bundled[id]
 	m.mu.RUnlock()
@@ -304,10 +304,11 @@ func (m *Manager) InstallBundledWithConsent(ctx context.Context, id string, gran
 		ExpectedSHA256: bundle.preview.PackageDigest, ExpectedSize: bundle.preview.PackageSize,
 		Source: "bundled", Bundled: true, GrantedPermissions: granted,
 		ConfirmedPublisher: true, ConfirmedPermissions: confirmed,
+		ForceMismatch: forceMismatchRequest(forceMismatch),
 	})
 }
 
-func (m *Manager) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool) (plugin.Installation, error) {
+func (m *Manager) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error) {
 	ctx, done, ok := m.beginOperation(ctx)
 	if !ok {
 		return plugin.Installation{}, errors.New("插件管理器已关闭")
@@ -320,7 +321,7 @@ func (m *Manager) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry,
 		return plugin.Installation{}, errors.New(entry.Unavailable)
 	}
 	if entry.Bundled {
-		return m.InstallBundledWithConsent(ctx, entry.ID, granted, confirmed)
+		return m.InstallBundledWithConsent(ctx, entry.ID, granted, confirmed, forceMismatch...)
 	}
 	if entry.ID == "" || entry.PublisherKey == "" || entry.DownloadURL == "" || entry.Size <= 0 {
 		return plugin.Installation{}, errors.New("市场条目缺少安装信息")
@@ -374,6 +375,7 @@ func (m *Manager) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry,
 		Trust: trust, Source: entry.Source,
 		GrantedPermissions: granted, ConfirmedPublisher: true, ConfirmedPermissions: confirmed,
 		ExpectedSHA256: entry.SHA256, ExpectedSize: entry.Size,
+		ForceMismatch: forceMismatchRequest(forceMismatch),
 	}
 	return m.Install(ctx, req)
 }

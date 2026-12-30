@@ -100,7 +100,7 @@ func TestRemoteSessionUsesRemoteSamplerAndNeverLocalCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	text = strings.Join(viewTexts(response.View), "\n")
-	if !strings.Contains(text, "Total: 50.0%") {
+	if !strings.Contains(text, "CPU utilization") || !strings.Contains(text, "50.0%") {
 		t.Fatalf("second remote sample did not compute CPU difference: %s", text)
 	}
 	if local.calls.Load() != 0 {
@@ -209,7 +209,7 @@ func TestLocalShellStillUsesLocalCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Join(viewTexts(response.View), "\n")
-	if local.calls.Load() != 1 || len(remote.Calls()) != 0 || !strings.Contains(text, "prod-host-1") || !strings.Contains(text, "Target") || !strings.Contains(text, "Local") {
+	if local.calls.Load() != 1 || len(remote.Calls()) != 0 || !strings.Contains(text, "prod-host-1") || !strings.Contains(text, "Local shell") {
 		t.Fatalf("local shell view = %s local=%d remote=%v", text, local.calls.Load(), remote.Calls())
 	}
 }

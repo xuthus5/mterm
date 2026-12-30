@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -117,6 +118,8 @@ type pluginInstallConsent struct {
 	permissions      []plugin.PermissionInfo
 	checks           map[string]*ui.Signal[bool]
 	confirmPublisher *ui.Signal[bool]
+	mismatches       *ui.Signal[[]application.PluginInstallMismatch]
+	forceMismatch    *ui.Signal[bool]
 	err              *ui.Signal[string]
 	bundled          bool
 	catalog          *plugin.CatalogEntry
@@ -130,13 +133,15 @@ type pluginImportDialog struct {
 }
 
 type pluginUpdateConsent struct {
-	pluginID string
-	version  string
-	added    []string
-	addedBg  bool
-	notes    string
-	busy     *ui.Signal[bool]
-	err      *ui.Signal[string]
+	pluginID      string
+	version       string
+	added         []string
+	addedBg       bool
+	notes         string
+	mismatches    *ui.Signal[[]application.PluginInstallMismatch]
+	forceMismatch *ui.Signal[bool]
+	busy          *ui.Signal[bool]
+	err           *ui.Signal[string]
 }
 
 type pluginUninstallDialog struct {
@@ -938,22 +943,42 @@ func (a *app) reconcilePluginDocks() {
 	for _, contribution := range a.plugins.toolbar.Peek() {
 		eligible[contribution.PluginID] = true
 	}
-	for key, mode := range a.sessionDockMode {
-		if !strings.HasPrefix(mode, "plugin:") {
-			continue
+	keys := map[string]bool{}
+	for key := range a.dockStack {
+		keys[key] = true
+	}
+	for key := range a.sessionDockMode {
+		keys[key] = true
+	}
+	changed := false
+	for key := range keys {
+		modes := append([]string(nil), a.dockStack[key]...)
+		if mode := a.sessionDockMode[key]; mode != "" && !slices.Contains(modes, mode) {
+			modes = append(modes, mode)
 		}
-		id := strings.TrimPrefix(mode, "plugin:")
-		if eligible[id] {
-			continue
+		for _, mode := range modes {
+			if !strings.HasPrefix(mode, dockModePlugin) {
+				continue
+			}
+			id := strings.TrimPrefix(mode, dockModePlugin)
+			if eligible[id] {
+				continue
+			}
+			if state := a.pluginDockState(key, id); state != nil {
+				state.paused = true
+				a.stopPluginDockRefresh(state)
+			}
+			a.removeDockMode(key, mode)
+			if state := a.pluginDockState(key, id); state != nil {
+				delete(a.plugins.docks, state.key)
+			}
+			changed = true
 		}
-		a.pluginPauseDock(key)
-		state := a.pluginDockState(key, id)
-		if state != nil {
-			delete(a.plugins.docks, state.key)
-		}
-		a.sessionDockMode[key] = a.fallbackBuiltInDockMode(key)
+	}
+	if changed {
 		a.setPluginNotice(uiPluginDockFallbackNotice)
 		a.touchFilePanelLayout()
+		a.syncPluginDockActivity()
 	}
 }
 
@@ -1032,29 +1057,6 @@ func (a *app) syncPluginDockActivity() {
 	if changed {
 		a.pluginDockChanged()
 	}
-}
-
-func (a *app) fallbackBuiltInDockMode(key string) string {
-	if a.aiAssistantEnabled() {
-		if a.aiDocks == nil {
-			a.aiDocks = map[string]*aiAssistantState{}
-		}
-		if a.aiDockOpen == nil {
-			a.aiDockOpen = map[string]bool{}
-		}
-		a.aiDockOpen[key] = true
-		if a.aiDocks[key] == nil {
-			a.aiDocks[key] = newAIAssistantState(key)
-		}
-		return "ai"
-	}
-	if panel := a.filePanels[key]; panel != nil && panel.open {
-		return "files"
-	}
-	if a.historyDockOpen[key] {
-		return "history"
-	}
-	return ""
 }
 
 func (a *app) pluginPauseDock(key string) {

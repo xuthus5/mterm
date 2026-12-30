@@ -129,6 +129,12 @@ func viewText(view pluginapi.View) string {
 		for _, field := range item.Fields {
 			parts = append(parts, field.Label, field.Value)
 		}
+		for _, action := range item.Actions {
+			parts = append(parts, action.Label, action.ActionID)
+		}
+	}
+	for _, tab := range view.Tabs {
+		parts = append(parts, tab.Label, tab.Badge, tab.Value)
 	}
 	for _, row := range view.Rows {
 		parts = append(parts, row...)
@@ -137,6 +143,15 @@ func viewText(view pluginapi.View) string {
 		parts = append(parts, viewText(child))
 	}
 	return strings.Join(parts, "\n")
+}
+
+func itemHasAction(item pluginapi.Item, actionID string) bool {
+	for _, action := range item.Actions {
+		if action.ActionID == actionID {
+			return true
+		}
+	}
+	return false
 }
 
 func findLists(view pluginapi.View, out *[]pluginapi.View) {
@@ -162,6 +177,15 @@ func viewMetrics(view pluginapi.View) (nodes, depth, textBytes int, badAction bo
 		for _, field := range item.Fields {
 			textBytes += len(field.Label) + len(field.Value)
 		}
+		for _, action := range item.Actions {
+			if len(action.ActionID) > 128 || len(action.ID) > 64 {
+				badAction = true
+			}
+			textBytes += len(action.ID) + len(action.Label) + len(action.Tone) + len(action.ActionID)
+		}
+	}
+	for _, tab := range view.Tabs {
+		textBytes += len(tab.Value) + len(tab.Label) + len(tab.Badge) + len(tab.Tone) + len(tab.ActionID)
 	}
 	for _, row := range view.Rows {
 		for _, cell := range row {
@@ -204,7 +228,7 @@ func TestK8sReadOnlyViewsAndDetailUI(t *testing.T) {
 	response = sendUIAction(t, f.service, "view:"+cluster.KindPods, nil)
 	var lists []pluginapi.View
 	findLists(response.View, &lists)
-	if len(lists) != 1 || len(lists[0].Items) != 1 || lists[0].Items[0].ActionID != "detail" {
+	if len(lists) != 1 || len(lists[0].Items) != 1 || !itemHasAction(lists[0].Items[0], "detail") || !itemHasAction(lists[0].Items[0], "pod-enter") {
 		t.Fatalf("pods list view = %+v", lists)
 	}
 	podItemID := lists[0].Items[0].ID
@@ -245,7 +269,7 @@ func TestK8sPluginViewLimitsAndNoSecrets(t *testing.T) {
 	}
 	var lists []pluginapi.View
 	findLists(response.View, &lists)
-	if len(lists) != 1 || len(lists[0].Items) > 80 || lists[0].Items[0].ID == "" || len(lists[0].Items[0].ID) > 128 {
+	if len(lists) != 1 || len(lists[0].Items) != defaultReveal || lists[0].Items[0].ID == "" || len(lists[0].Items[0].ID) > 128 {
 		t.Fatalf("bounded K8s list = %+v", lists)
 	}
 	raw, _ := json.Marshal(response.View)
@@ -417,7 +441,10 @@ func TestK8sP0HasNoMutationSurface(t *testing.T) {
 	f.configure(t, "prod", "default")
 	allowed := map[string]bool{
 		"toggle-pause": true, "refresh": true, "reload-kubeconfig": true, "refresh-detail": true,
-		"apply-selection": true, "connect-kubeconfig": true, "detail": true, "back": true, "pod-logs": true,
+		"apply-selection": true, "connect-kubeconfig": true, "change-kubeconfig": true, "cancel-kubeconfig-change": true,
+		"detail": true, "back": true, "pod-logs": true, "describe-terminal": true, "open-related": true,
+		"pod-enter": true, "pod-logs-terminal": true, "apply-query": true, "show-more": true,
+		"clear-relation": true, "related-pods": true,
 	}
 	responses := []pluginapi.UIResponse{}
 	overview, _ := f.service.HandleUI(context.Background(), pluginapi.UIRequest{Action: "open"})
@@ -440,16 +467,20 @@ func TestK8sP0HasNoMutationSurface(t *testing.T) {
 	responses = append(responses, detail)
 	for _, response := range responses {
 		for _, action := range AllActionIDs(response.View) {
-			if strings.HasPrefix(action, "view:") || allowed[action] {
+			if strings.HasPrefix(action, "view:") || strings.HasPrefix(action, "detail:") ||
+				strings.HasPrefix(action, "pod-enter:") || strings.HasPrefix(action, "pod-logs-terminal:") ||
+				strings.HasPrefix(action, "pod-logs:") || allowed[action] {
 				continue
 			}
 			t.Fatalf("unexpected P0 Kubernetes action %q", action)
 		}
 	}
-	for _, forbidden := range []string{"scale", "restart", "cordon", "uncordon", "delete", "exec", "port-forward", "drain"} {
-		for _, action := range AllActionIDs(responses[len(responses)-1].View) {
-			if strings.Contains(strings.ToLower(action), forbidden) {
-				t.Fatalf("P0 Kubernetes surfaced mutation %q", action)
+	for _, response := range responses {
+		for _, action := range AllActionIDs(response.View) {
+			for _, forbidden := range []string{"scale", "restart", "cordon", "uncordon", "delete", "exec", "port-forward", "drain", "kill", "terminate"} {
+				if strings.Contains(strings.ToLower(action), forbidden) {
+					t.Fatalf("P0 Kubernetes surfaced mutation %q", action)
+				}
 			}
 		}
 	}

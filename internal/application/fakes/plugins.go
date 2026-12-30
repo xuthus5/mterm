@@ -38,9 +38,9 @@ type PluginManager struct {
 	EventFn               func(context.Context, string, string, application.PluginSession, pluginapi.UIEvent) (pluginapi.UIResponse, error)
 	SetConfigFn           func(context.Context, string, json.RawMessage) error
 	CheckUpdateFn         func(context.Context, string) (application.PluginUpdateStatus, error)
-	InstallUpdateFn       func(context.Context, string, bool) (plugin.Installation, error)
-	InstallCatalogFn      func(context.Context, plugin.CatalogEntry, []string, bool) (plugin.Installation, error)
-	InstallBundledFn      func(context.Context, string, []string, bool) (plugin.Installation, error)
+	InstallUpdateFn       func(context.Context, string, bool, bool) (plugin.Installation, error)
+	InstallCatalogFn      func(context.Context, plugin.CatalogEntry, []string, bool, bool) (plugin.Installation, error)
+	InstallBundledFn      func(context.Context, string, []string, bool, bool) (plugin.Installation, error)
 	RollbackFn            func(context.Context, string) error
 	SetPermissionsFn      func(context.Context, string, []string) error
 	SkipUpdateFn          func(context.Context, string, string) error
@@ -266,12 +266,16 @@ func (f *PluginManager) CheckAllUpdates(ctx context.Context) ([]application.Plug
 	return out, nil
 }
 
-func (f *PluginManager) InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool) (plugin.Installation, error) {
+func (f *PluginManager) InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool, forceMismatch ...bool) (plugin.Installation, error) {
 	f.record("install-update:" + id)
 	if f.InstallUpdateFn != nil {
-		return f.InstallUpdateFn(ctx, id, allowPermissionChanges)
+		return f.InstallUpdateFn(ctx, id, allowPermissionChanges, pluginForceMismatch(forceMismatch))
 	}
 	return plugin.Installation{}, errors.New("install update not configured")
+}
+
+func pluginForceMismatch(forceMismatch []bool) bool {
+	return len(forceMismatch) > 0 && forceMismatch[0]
 }
 
 func (f *PluginManager) UpdateStatuses() []application.PluginUpdateStatus {
@@ -314,18 +318,18 @@ func (f *PluginManager) InstallBundled(ctx context.Context, id string) (plugin.I
 	return f.InstallBundledWithConsent(ctx, id, nil, true)
 }
 
-func (f *PluginManager) InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool) (plugin.Installation, error) {
+func (f *PluginManager) InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error) {
 	f.record("install-bundled:" + id)
 	if f.InstallBundledFn != nil {
-		return f.InstallBundledFn(ctx, id, granted, confirmed)
+		return f.InstallBundledFn(ctx, id, granted, confirmed, pluginForceMismatch(forceMismatch))
 	}
 	return plugin.Installation{}, errors.New("install bundled not configured")
 }
 
-func (f *PluginManager) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool) (plugin.Installation, error) {
+func (f *PluginManager) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error) {
 	f.record("install-catalog:" + entry.ID)
 	if f.InstallCatalogFn != nil {
-		return f.InstallCatalogFn(ctx, entry, granted, confirmed)
+		return f.InstallCatalogFn(ctx, entry, granted, confirmed, pluginForceMismatch(forceMismatch))
 	}
 	return plugin.Installation{}, errors.New("install catalog not configured")
 }

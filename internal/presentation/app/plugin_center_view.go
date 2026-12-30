@@ -478,6 +478,43 @@ func pluginCatalogEntryInstallable(entry plugin.CatalogEntry) bool {
 	}
 }
 
+func pluginMismatchSummary(mismatches []application.PluginInstallMismatch, typ pluginTypography) {
+	if len(mismatches) == 0 {
+		return
+	}
+	pluginBanner(uiPluginMismatchWarning, s.Palette.Danger, iconInfo, typ)
+	for _, mismatch := range mismatches {
+		ui.Text(mismatch.Message).Style(typ.style(typ.meta, s.TextColor(s.Palette.Danger), s.Wrap(true), s.MinWidth(0)))
+		if mismatch.Expected != "" || mismatch.Actual != "" {
+			expected := mismatch.Expected
+			if mismatch.ExpectedFingerprint != "" {
+				expected += " (" + mismatch.ExpectedFingerprint + ")"
+			}
+			actual := mismatch.Actual
+			if mismatch.ActualFingerprint != "" {
+				actual += " (" + mismatch.ActualFingerprint + ")"
+			}
+			ui.Text(uiPluginMismatchExpected + ": " + expected).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+			ui.Text(uiPluginMismatchActual + ": " + actual).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+		}
+	}
+}
+
+func pluginMismatchForceBlock(mismatches *ui.Signal[[]application.PluginInstallMismatch], force *ui.Signal[bool], typ pluginTypography) {
+	if mismatches == nil || force == nil {
+		return
+	}
+	ui.Dynamic(func() {
+		items := mismatches.Get()
+		if len(items) == 0 {
+			return
+		}
+		pluginMismatchSummary(items, typ)
+		ui.Checkbox(force, uiPluginMismatchForceCheckbox).Label(uiPluginMismatchForceCheckbox)
+		ui.Text(uiPluginMismatchForceHint).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted), s.Wrap(true), s.MinWidth(0)))
+	})
+}
+
 func pluginMetadataRow(label, value string, typ pluginTypography) {
 	if value == "" {
 		value = "-"
@@ -880,7 +917,7 @@ func (a *app) pluginUpdateCard(status application.PluginStatus, update applicati
 		if update.Error != "" {
 			pluginBanner(pluginErrorSummary("PLG-UPDATE", update.Error), s.Palette.Danger, iconInfo, typ)
 		}
-		if update.Candidate != nil || update.Available != "" {
+		if update.Candidate != nil || update.Available != "" || len(update.Mismatches) > 0 {
 			a.pluginUpdateSummary(status.Installation, update, typ, true)
 		} else if update.Error == "" {
 			ui.Text(uiPluginNoUpdateDetail).Style(typ.style(typ.meta, s.TextColor(s.Palette.TextMuted)))
@@ -893,6 +930,7 @@ func (a *app) pluginUpdateSummary(item plugin.Installation, update application.P
 		if update.Available != "" {
 			ui.Text(fmt.Sprintf(uiPluginUpdateAvailableSummary, item.ActiveVersion, update.Available)).
 				Style(typ.style(typ.body, s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent), s.Wrap(true), s.MinWidth(0)))
+			pluginMismatchSummary(update.Mismatches, typ)
 			if showActions {
 				ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 					a.pluginActionButton(uiPluginUpdateNow, uiPluginUpdateNow, false, true, func() { a.installPluginUpdate(item.ID, false) })
@@ -900,6 +938,8 @@ func (a *app) pluginUpdateSummary(item plugin.Installation, update application.P
 					a.pluginActionButton(uiPluginSkipVersion, uiPluginSkipVersion, false, false, func() { a.skipPluginUpdate(item.ID, update.Available) })
 				})
 			}
+		} else {
+			pluginMismatchSummary(update.Mismatches, typ)
 		}
 		return
 	}
@@ -927,6 +967,7 @@ func (a *app) pluginUpdateSummary(item plugin.Installation, update application.P
 		if update.AddedBackground {
 			pluginBanner(uiPluginAddedBackground, s.Palette.Warning, iconInfo, typ)
 		}
+		pluginMismatchSummary(update.Mismatches, typ)
 		if candidate.Notes != "" {
 			ui.Text(uiPluginUpdateNotes).Style(typ.style(typ.meta, s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted)))
 			a.pluginSafeMarkdown("", candidate.Notes, typ)

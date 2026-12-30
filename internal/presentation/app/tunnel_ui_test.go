@@ -459,7 +459,14 @@ func TestTunnelSessionDockSharesRightPaneWithFiles(t *testing.T) {
 	if got := a.activeDockMode("h1"); got != "tunnel" {
 		t.Fatalf("active dock mode after tunnel tab = %q, want tunnel", got)
 	}
-	a.closeTunnelDock("h1")
+	closeInfo := accessInfo(t, tt, uiT1274)
+	if closeInfo.Role != ui.RoleButton {
+		t.Fatalf("tunnel dock close button role = %v", closeInfo.Role)
+	}
+	if err := tt.Click(uiT1274); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if got := a.activeDockMode("h1"); got != "files" {
 		t.Fatalf("closing tunnel dock mode = %q, want existing files panel", got)
 	}

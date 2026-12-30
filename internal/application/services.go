@@ -72,6 +72,7 @@ type Services struct {
 	Assistant      *AssistantService
 	Plugins        *PluginService
 	SessionRead    *SessionReadService
+	TerminalInsert *SessionTerminalService
 }
 
 func NewServices(deps ServicesDeps) *Services {
@@ -108,6 +109,7 @@ func NewServices(deps ServicesDeps) *Services {
 	})
 	assistant := NewAssistantService(aiService, settings, credentials, deps.AssistantModel)
 	sessionRead := NewSessionReadService(connections, deps.RemoteExec)
+	terminalInsert := NewSessionTerminalService(connections)
 	pluginsService := NewPluginService(deps.PluginManager)
 	if deps.MCPServer != nil {
 		aiService.SetMCPServerRuntime(deps.MCPServer)
@@ -123,6 +125,6 @@ func NewServices(deps ServicesDeps) *Services {
 		Shell: deps.Shell, Imports: imports,
 		AI: aiService, Policy: aiService.Policy(), Approval: aiService.Approval(),
 		Audit: aiService.Audit(), Ops: aiService.Ops(),
-		Assistant: assistant, Plugins: pluginsService, SessionRead: sessionRead,
+		Assistant: assistant, Plugins: pluginsService, SessionRead: sessionRead, TerminalInsert: terminalInsert,
 	}
 }

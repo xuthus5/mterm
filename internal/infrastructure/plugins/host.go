@@ -24,28 +24,29 @@ import (
 )
 
 const (
-	hostMethodHostsList      = "host.hosts.list"
-	hostMethodSessionGet     = "host.session.get"
-	hostMethodSessionSystem  = "host.session.system.snapshot"
-	hostMethodSessionKubectl = "host.session.kubectl"
-	hostMethodStorageGet     = "host.storage.get"
-	hostMethodStorageSet     = "host.storage.set"
-	hostMethodStorageDelete  = "host.storage.delete"
-	hostMethodStorageList    = "host.storage.list"
-	hostMethodSecretsGet     = "host.secrets.get"
-	hostMethodSecretsSet     = "host.secrets.set"
-	hostMethodSecretsDelete  = "host.secrets.delete"
-	hostMethodNotify         = "host.notify"
-	hostMethodClipboardWrite = "host.clipboard.write"
-	hostMethodLinksOpen      = "host.links.open"
-	hostMethodSSHExecute     = "host.ssh.execute"
-	hostMethodSFTPRead       = "host.sftp.read"
-	hostMethodSFTPWrite      = "host.sftp.write"
-	hostMethodTunnelsList    = "host.tunnels.list"
-	hostMethodTunnelsStart   = "host.tunnels.start"
-	hostMethodTunnelsStop    = "host.tunnels.stop"
-	hostMethodActionRequest  = "host.action.request"
-	hostMethodActionComplete = "host.action.complete"
+	hostMethodHostsList             = "host.hosts.list"
+	hostMethodSessionGet            = "host.session.get"
+	hostMethodSessionSystem         = "host.session.system.snapshot"
+	hostMethodSessionKubectl        = "host.session.kubectl"
+	hostMethodSessionTerminalInsert = "host.session.terminal.insert"
+	hostMethodStorageGet            = "host.storage.get"
+	hostMethodStorageSet            = "host.storage.set"
+	hostMethodStorageDelete         = "host.storage.delete"
+	hostMethodStorageList           = "host.storage.list"
+	hostMethodSecretsGet            = "host.secrets.get"
+	hostMethodSecretsSet            = "host.secrets.set"
+	hostMethodSecretsDelete         = "host.secrets.delete"
+	hostMethodNotify                = "host.notify"
+	hostMethodClipboardWrite        = "host.clipboard.write"
+	hostMethodLinksOpen             = "host.links.open"
+	hostMethodSSHExecute            = "host.ssh.execute"
+	hostMethodSFTPRead              = "host.sftp.read"
+	hostMethodSFTPWrite             = "host.sftp.write"
+	hostMethodTunnelsList           = "host.tunnels.list"
+	hostMethodTunnelsStart          = "host.tunnels.start"
+	hostMethodTunnelsStop           = "host.tunnels.stop"
+	hostMethodActionRequest         = "host.action.request"
+	hostMethodActionComplete        = "host.action.complete"
 )
 
 const (
@@ -78,6 +79,7 @@ var (
 func hostMethodCatalog() []string {
 	return []string{
 		hostMethodHostsList, hostMethodSessionGet, hostMethodSessionSystem, hostMethodSessionKubectl,
+		hostMethodSessionTerminalInsert,
 		hostMethodStorageGet, hostMethodStorageSet, hostMethodStorageDelete, hostMethodStorageList,
 		hostMethodSecretsGet, hostMethodSecretsSet, hostMethodSecretsDelete,
 		hostMethodNotify, hostMethodClipboardWrite, hostMethodLinksOpen,
@@ -145,6 +147,13 @@ func (m *Manager) handleHostCall(ctx context.Context, item plugin.Installation, 
 		if err = require(plugin.PermissionSessionContext); err == nil {
 			if err = require(plugin.PermissionSessionK8sRead); err == nil {
 				result, auditTarget, err = m.hostSessionKubectl(ctx, item, params)
+			}
+		}
+	case hostMethodSessionTerminalInsert:
+		risk = "elevated"
+		if err = require(plugin.PermissionSessionContext); err == nil {
+			if err = require(plugin.PermissionSessionTerminalInsert); err == nil {
+				result, auditTarget, err = m.hostSessionTerminalInsert(ctx, item, params)
 			}
 		}
 	case hostMethodStorageGet:
@@ -248,7 +257,7 @@ func escalationForMethod(method, declared string) string {
 	switch method {
 	case hostMethodSSHExecute, hostMethodSFTPWrite, hostMethodTunnelsStart, hostMethodTunnelsStop, hostMethodActionRequest, hostMethodActionComplete:
 		return "high"
-	case hostMethodSFTPRead, hostMethodClipboardWrite, hostMethodLinksOpen, hostMethodSessionSystem, hostMethodSessionKubectl:
+	case hostMethodSFTPRead, hostMethodClipboardWrite, hostMethodLinksOpen, hostMethodSessionSystem, hostMethodSessionKubectl, hostMethodSessionTerminalInsert:
 		return "elevated"
 	default:
 		return declared
@@ -400,9 +409,49 @@ func (m *Manager) hostSessionKubectl(ctx context.Context, item plugin.Installati
 		Operation: req.Operation, Resource: req.Resource, Namespace: req.Namespace,
 		Name: req.Name, Context: req.Context, Container: req.Container,
 		RelatedObjectKind: req.RelatedObjectKind, RelatedObjectName: req.RelatedObjectName,
+		LabelSelector: req.LabelSelector, FieldSelector: req.FieldSelector,
 	})
 	result, err := m.hostInvoke(ctx, item, "session.kubectl", internal)
 	return result, info.HostID, err
+}
+
+func (m *Manager) hostSessionTerminalInsert(ctx context.Context, item plugin.Installation, raw json.RawMessage) (any, string, error) {
+	var req pluginapi.SessionTerminalInsertRequest
+	if err := decodeStrictHostParams(raw, &req); err != nil {
+		return nil, "", hostFailure(hostErrInvalidParams, "终端填入请求参数无效")
+	}
+	if err := application.ValidateTerminalInsertText(req.Text); err != nil {
+		return nil, "", hostFailureReason(hostErrInvalid, pluginapi.HostErrorReasonInvalidText, "建议命令文本无效")
+	}
+	req.SessionKey = strings.TrimSpace(req.SessionKey)
+	if req.SessionKey == "" || len(req.SessionKey) > 256 || strings.ContainsFunc(req.SessionKey, unicode.IsControl) {
+		return nil, "", hostFailure(hostErrInvalidParams, "会话键无效")
+	}
+	info := m.sanitizedSession(item.ID, req.SessionKey)
+	if info.Key == "" {
+		return nil, "", hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable, "当前插件未绑定该会话或会话已失效")
+	}
+	paneKey := sessionPaneKey(info)
+	if paneKey == "" {
+		return nil, "", hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable, "当前会话缺少有效的终端窗格")
+	}
+	if info.Remote {
+		if strings.TrimSpace(info.HostID) == "" {
+			return nil, "", hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionUnavailable, "当前会话不是远程 SSH 会话")
+		}
+		if !info.Connected {
+			return nil, "", hostFailureReason(hostErrUnavailable, pluginapi.HostErrorReasonSessionDisconnected, "当前 SSH 会话未连接或已断开")
+		}
+	}
+	target := info.HostID
+	if target == "" {
+		target = "local"
+	}
+	internal, _ := json.Marshal(hostSessionTerminalInsertParams{
+		HostID: info.HostID, PaneKey: paneKey, Remote: info.Remote, Text: req.Text,
+	})
+	result, err := m.hostInvoke(ctx, item, "session.terminal.insert", internal)
+	return result, target, err
 }
 
 func (m *Manager) rememberSession(pluginID string, session application.PluginSession) {
@@ -850,7 +899,7 @@ func (m *Manager) recordHostAudit(ctx context.Context, item plugin.Installation,
 		PublisherFingerprint: item.PublisherFingerprint, Source: item.Source,
 		Operation: "host_api", Action: method, GrantedPermissions: append([]string(nil), item.ActivePermissions()...),
 		Risk: risk, PolicyResult: "host_permission", ApprovalResult: "not_required", Status: status,
-		ArgumentsSummary: auditHostArguments(params),
+		ArgumentsSummary: auditHostArgumentsForMethod(method, params),
 		TargetHost:       targetHost,
 		DurationMS:       time.Since(start).Milliseconds(),
 	}
@@ -876,6 +925,21 @@ func (m *Manager) recordHostAudit(ctx context.Context, item plugin.Installation,
 	} else if m.config.HostPort != nil {
 		m.config.HostPort.Audit(m.rootCtx, event)
 	}
+}
+
+func auditHostArgumentsForMethod(method string, params json.RawMessage) string {
+	if method != hostMethodSessionTerminalInsert {
+		return auditHostArguments(params)
+	}
+	var req pluginapi.SessionTerminalInsertRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return `{"textLength":0}`
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"sessionKey": boundedText(req.SessionKey, 256),
+		"textLength": len(req.Text),
+	})
+	return string(raw)
 }
 
 func (m *Manager) allowRemoteReadAudit(pluginID, method, targetHost, status string) bool {

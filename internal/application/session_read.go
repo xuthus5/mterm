@@ -48,6 +48,8 @@ var (
 	kubectlNamespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	kubectlNamePattern      = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	kubectlRelatedKind      = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,63}$`)
+	kubectlSelectorKey      = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?(/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$`)
+	kubectlSelectorValue    = regexp.MustCompile(`^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$`)
 )
 
 type SessionReadError struct {
@@ -210,6 +212,58 @@ func validKubectlContext(value string) bool {
 	return true
 }
 
+func validKubectlLabelSelector(value string) bool {
+	if value == "" || len(value) > 512 {
+		return false
+	}
+	parts := strings.Split(value, ",")
+	if len(parts) > 8 {
+		return false
+	}
+	for _, part := range parts {
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 || !kubectlSelectorKey.MatchString(kv[0]) || !kubectlSelectorValue.MatchString(kv[1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func validKubectlFieldSelector(value string) bool {
+	if value == "" || len(value) > 256 {
+		return false
+	}
+	parts := strings.Split(value, ",")
+	if len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 {
+			return false
+		}
+		switch kv[0] {
+		case "metadata.name", "spec.nodeName":
+			if !validKubectlName(kv[1]) {
+				return false
+			}
+		case "metadata.namespace":
+			if !validKubectlNamespace(kv[1]) {
+				return false
+			}
+		case "status.phase":
+			switch kv[1] {
+			case "Pending", "Running", "Succeeded", "Failed", "Unknown":
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func validateKubectlRequest(req *pluginapi.SessionKubectlRequest) error {
 	if req == nil {
 		return invalidKubectlRequest("请求为空")
@@ -222,11 +276,13 @@ func validateKubectlRequest(req *pluginapi.SessionKubectlRequest) error {
 	req.Container = strings.TrimSpace(req.Container)
 	req.RelatedObjectKind = strings.TrimSpace(req.RelatedObjectKind)
 	req.RelatedObjectName = strings.TrimSpace(req.RelatedObjectName)
+	req.LabelSelector = strings.TrimSpace(req.LabelSelector)
+	req.FieldSelector = strings.TrimSpace(req.FieldSelector)
 	if req.Context != "" && !validKubectlContext(req.Context) {
 		return invalidKubectlRequest("context 名称无效")
 	}
 	if req.Operation == pluginapi.KubectlOperationContexts {
-		if req.Resource != "" || req.Namespace != "" || req.Name != "" || req.Context != "" || req.Container != "" || req.RelatedObjectKind != "" || req.RelatedObjectName != "" {
+		if req.Resource != "" || req.Namespace != "" || req.Name != "" || req.Context != "" || req.Container != "" || req.RelatedObjectKind != "" || req.RelatedObjectName != "" || req.LabelSelector != "" || req.FieldSelector != "" {
 			return invalidKubectlRequest("contexts 操作不接受资源参数")
 		}
 		return nil
@@ -252,8 +308,19 @@ func validateKubectlRequest(req *pluginapi.SessionKubectlRequest) error {
 				return invalidKubectlRequest("关联事件筛选参数无效")
 			}
 		}
+		if req.LabelSelector != "" || req.FieldSelector != "" {
+			if req.Resource != "pods" || req.RelatedObjectKind != "" || req.RelatedObjectName != "" {
+				return invalidKubectlRequest("选择器仅支持 Pods 列表查询")
+			}
+			if req.LabelSelector != "" && !validKubectlLabelSelector(req.LabelSelector) {
+				return invalidKubectlRequest("label selector 无效")
+			}
+			if req.FieldSelector != "" && !validKubectlFieldSelector(req.FieldSelector) {
+				return invalidKubectlRequest("field selector 无效")
+			}
+		}
 	case pluginapi.KubectlOperationGet:
-		if !validKubectlName(req.Name) || req.Container != "" || req.RelatedObjectKind != "" || req.RelatedObjectName != "" {
+		if !validKubectlName(req.Name) || req.Container != "" || req.RelatedObjectKind != "" || req.RelatedObjectName != "" || req.LabelSelector != "" || req.FieldSelector != "" {
 			return invalidKubectlRequest("get 参数无效")
 		}
 		if spec.Namespaced {
@@ -264,7 +331,7 @@ func validateKubectlRequest(req *pluginapi.SessionKubectlRequest) error {
 			return invalidKubectlRequest("集群级资源不接受 namespace")
 		}
 	case pluginapi.KubectlOperationLogs:
-		if req.Resource != "pods" || !validKubectlName(req.Name) || !validKubectlNamespace(req.Namespace) || req.RelatedObjectKind != "" || req.RelatedObjectName != "" {
+		if req.Resource != "pods" || !validKubectlName(req.Name) || !validKubectlNamespace(req.Namespace) || req.RelatedObjectKind != "" || req.RelatedObjectName != "" || req.LabelSelector != "" || req.FieldSelector != "" {
 			return invalidKubectlRequest("logs 参数无效")
 		}
 		if req.Container != "" && !validKubectlNamespace(req.Container) {
@@ -296,6 +363,12 @@ func kubectlArgs(req pluginapi.SessionKubectlRequest) []string {
 		if req.RelatedObjectKind != "" || req.RelatedObjectName != "" {
 			selector := "involvedObject.name=" + req.RelatedObjectName + ",involvedObject.kind=" + req.RelatedObjectKind
 			args = append(args, "--field-selector", selector)
+		}
+		if req.LabelSelector != "" {
+			args = append(args, "--label-selector", req.LabelSelector)
+		}
+		if req.FieldSelector != "" {
+			args = append(args, "--field-selector", req.FieldSelector)
 		}
 		args = append(args, "-o", "json")
 	case pluginapi.KubectlOperationGet:

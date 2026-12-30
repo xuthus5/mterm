@@ -141,11 +141,11 @@ func (s *PluginService) CheckAllUpdates(ctx context.Context) ([]PluginUpdateStat
 	return s.manager.CheckAllUpdates(ctx)
 }
 
-func (s *PluginService) InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool) (plugin.Installation, error) {
+func (s *PluginService) InstallUpdate(ctx context.Context, id string, allowPermissionChanges bool, forceMismatch ...bool) (plugin.Installation, error) {
 	if s == nil || s.manager == nil {
 		return plugin.Installation{}, ErrPluginManagerUnavailable
 	}
-	return s.manager.InstallUpdate(ctx, id, allowPermissionChanges)
+	return s.manager.InstallUpdate(ctx, id, allowPermissionChanges, forceMismatch...)
 }
 
 func (s *PluginService) UpdateStatuses() []PluginUpdateStatus {
@@ -176,18 +176,18 @@ func (s *PluginService) InstallBundled(ctx context.Context, id string) (plugin.I
 	return s.manager.InstallBundled(ctx, id)
 }
 
-func (s *PluginService) InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool) (plugin.Installation, error) {
+func (s *PluginService) InstallBundledWithConsent(ctx context.Context, id string, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error) {
 	if s == nil || s.manager == nil {
 		return plugin.Installation{}, ErrPluginManagerUnavailable
 	}
-	return s.manager.InstallBundledWithConsent(ctx, id, granted, confirmed)
+	return s.manager.InstallBundledWithConsent(ctx, id, granted, confirmed, forceMismatch...)
 }
 
-func (s *PluginService) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool) (plugin.Installation, error) {
+func (s *PluginService) InstallCatalog(ctx context.Context, entry plugin.CatalogEntry, granted []string, confirmed bool, forceMismatch ...bool) (plugin.Installation, error) {
 	if s == nil || s.manager == nil {
 		return plugin.Installation{}, ErrPluginManagerUnavailable
 	}
-	return s.manager.InstallCatalog(ctx, entry, granted, confirmed)
+	return s.manager.InstallCatalog(ctx, entry, granted, confirmed, forceMismatch...)
 }
 
 func (s *PluginService) SetPermissions(ctx context.Context, id string, granted []string) error {
